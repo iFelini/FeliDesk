@@ -96,6 +96,13 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
     void accept(std::shared_ptr<rtc::WebSocket> socket) {
         auto client = std::make_shared<Client>();
         client->socket = socket;
+        executor.post([this, client] {
+            if (clients.size() >= kMaxClients) {
+                client->socket->close();
+                return;
+            }
+            clients[client->socket.get()] = client;
+        });
         std::weak_ptr<Impl> weak = weak_from_this();
         std::weak_ptr<Client> wc = client;
         socket->onOpen([weak, wc] {
@@ -118,13 +125,6 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
             self->executor.post([self = self.get(), wc] {
                 if (auto c = wc.lock()) self->drop(c);
             });
-        });
-        executor.post([this, client] {
-            if (clients.size() >= kMaxClients) {
-                client->socket->close();
-                return;
-            }
-            clients[client->socket.get()] = client;
         });
     }
 

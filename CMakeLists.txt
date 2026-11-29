@@ -97,8 +97,10 @@ fd_target(FeliDeskSetup)
 target_link_libraries(FeliDeskSetup PRIVATE fd_ui)
 target_link_options(FeliDeskSetup PRIVATE /MANIFEST:NO)
 add_dependencies(FeliDeskSetup FeliDesk FeliDeskServer)
-set_source_files_properties(${CMAKE_BINARY_DIR}/generated/setup.rc PROPERTIES
-  OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/bin/FeliDesk.exe;${CMAKE_BINARY_DIR}/bin/FeliDeskServer.exe")
+# every embedded file must trigger a rebuild of the setup resources
+file(GLOB FD_PAYLOAD_TEXTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/docs/*.md ${CMAKE_SOURCE_DIR}/licenses/*)
+set_source_files_properties(${CMAKE_BINARY_DIR}/generated/setup.rc PROPERTIES OBJECT_DEPENDS
+  "${CMAKE_BINARY_DIR}/bin/FeliDesk.exe;${CMAKE_BINARY_DIR}/bin/FeliDeskServer.exe;${FD_PAYLOAD_TEXTS}")
 
 if(FD_IPO)
   set_target_properties(fd_core fd_ui FeliDesk FeliDeskServer FeliDeskSetup PROPERTIES

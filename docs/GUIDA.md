@@ -1,0 +1,177 @@
+# FeliDesk – Guida all'uso
+
+FeliDesk permette a te e a un amico di vedere e controllare a distanza i rispettivi PC con Windows.
+È gratuito, senza account, pubblicità o limiti. Schermo, audio, comandi, file e chat viaggiano
+cifrati direttamente tra i due computer.
+
+**Requisiti:** Windows 10 (versione 1809 o successiva) o Windows 11, a 64 bit. Nelle edizioni "N" di
+Windows serve il *Media Feature Pack*.
+
+---
+
+## 1. Installazione
+
+| Pacchetto | Come si usa |
+|---|---|
+| `FeliDesk-Setup-1.0.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.0.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+
+Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
+"Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
+scegli *Ulteriori informazioni › Esegui comunque*.
+
+Se Windows chiede di consentire FeliDesk nel **firewall**, consenti le reti private (e le reti
+pubbliche solo se ospiti il server e vuoi collegamenti da Internet).
+
+Entrambi dovete installare la stessa versione.
+
+## 2. Primo collegamento: il server di rendezvous
+
+Per trovarsi tramite ID, i due PC devono parlare con lo stesso **server di rendezvous**: un piccolo
+programma che li mette in contatto e non vede i contenuti. Basta una di queste soluzioni.
+
+### A. Uno dei due ospita il server dentro FeliDesk
+1. Sul PC che ospita: nella schermata iniziale premi **Ospita su questo PC** (oppure
+   *Impostazioni › Rete › Ospita su questo PC › Applica*).
+2. In *Impostazioni › Rete › Inviti* compare l'elenco degli inviti. Invia all'amico quello adatto:
+   - indirizzo `192.168.x.x` o `10.x.x.x`: stessa rete di casa;
+   - indirizzo pubblico: da Internet (vedi sotto);
+   - indirizzo tra parentesi quadre: IPv6.
+3. L'amico incolla l'invito nel riquadro **Usa invito**.
+
+L'invito contiene la chiave del server: invialo solo all'amico, in privato.
+
+**Da Internet** il PC che ospita deve essere raggiungibile:
+1. sul router inoltra verso quel PC la porta **TCP 21116**, la porta **UDP 21116** e le porte
+   **UDP 49160–49200**;
+2. in *Impostazioni › Rete* premi **Rileva** (o scrivi il tuo IP pubblico o un nome DNS dinamico)
+   e poi **Applica**;
+3. invia l'invito con l'indirizzo pubblico.
+
+### B. Server separato
+`FeliDeskServer.exe` può girare su un altro PC Windows sempre acceso o su un server Windows. Vedi
+[SERVER.md](SERVER.md).
+
+### Se siete dietro CGNAT
+Alcuni operatori (spesso mobile o FTTH con IP condiviso) non assegnano un IP pubblico: l'inoltro
+delle porte non funziona. Indizio: l'indirizzo WAN mostrato dal router è diverso da quello rilevato
+da **Rileva**, oppure inizia con `100.64`–`100.127`. Possibilità:
+- fate ospitare il server a chi dei due ha un IP pubblico;
+- usate **IPv6**, se entrambi lo avete (invito tra parentesi quadre, porte aperte nel firewall del router);
+- usate un server esterno raggiungibile (VPS, anche a pagamento) con FeliDeskServer;
+- usate una VPN personale tra i due PC e l'invito con l'indirizzo della VPN.
+
+Senza almeno un punto raggiungibile da entrambi non è possibile stabilire il collegamento: nessun
+software può aggirarlo.
+
+## 3. Collegarsi
+
+1. Fatti dire l'**ID** (9 cifre) dell'altro computer e scrivilo in **Connetti**.
+2. Scegli come autenticarti:
+   - **Chiedi conferma**: l'altro vede la richiesta e decide;
+   - **Codice**: scrivi anche il codice temporaneo mostrato sull'altro PC. Dimostra che sei tu e
+     protegge da intercettazioni; di norma la conferma resta richiesta;
+   - **Password**: accesso non presidiato, se il proprietario lo ha attivato.
+3. Spunta **Solo visualizzazione** se non vuoi controllare mouse e tastiera.
+4. Alla richiesta, confrontate a voce il **codice di verifica** a 6 cifre: deve essere identico sui
+   due schermi.
+
+### Chi riceve la richiesta
+La finestra mostra nome, ID, codice di verifica e impronta della chiave. Scegli i permessi (schermo,
+mouse e tastiera, audio, file, appunti) e premi **Accetta** o **Rifiuta**. Senza risposta la richiesta
+scade dopo 60 secondi.
+
+La casella **Autorizza questo dispositivo…** gli permette di entrare in futuro senza conferma; si
+revoca in *Dispositivi › Autorizzati*.
+
+### Durante la sessione, sul PC controllato
+In alto compare sempre l'**indicatore rosso**, con:
+- **Permessi** (modificabili subito), **Chat**, **File**, **Disconnetti**;
+- scorciatoia di emergenza **Ctrl+Alt+F12**: interrompe immediatamente la sessione.
+
+Il controllo remoto non può usare le finestre di FeliDesk: non può accettare richieste, cambiare
+permessi o impostazioni di sicurezza.
+
+## 4. Barra della sessione
+
+| Pulsante | Funzione |
+|---|---|
+| Monitor (se più di uno) | Sceglie lo schermo remoto |
+| Freccia / occhio | Controllo completo o sola visualizzazione |
+| Cursori | Qualità (Auto, Fluida, Nitida, Risparmio), risoluzione, 30/60 fps, H.265 se disponibile |
+| Altoparlante | Audio remoto |
+| Appunti | Appunti condivisi (testo e immagini) |
+| Chat | Messaggi |
+| Cartella | Trasferimento file |
+| Fotocamera | Salva una schermata in *Immagini\FeliDesk* |
+| Tastiera | Invia Windows, Alt+Tab, Gestione attività, Win+D, Win+R, Alt+F4 |
+| Grafico | Statistiche reali: risoluzione, fps, bitrate, latenza, ping, percorso (diretto o relay) |
+| Cornice | Schermo intero (anche **Ctrl+Alt+Invio**) |
+| Freccia su | Nasconde la barra |
+| Pulsante rosso | Disconnette |
+
+Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati al remoto.
+**Ctrl+Alt+Canc** non può essere inviato.
+
+## 5. File
+
+- Trascina file o cartelle sulla finestra di sessione (o sull'indicatore, dal lato controllato),
+  oppure usa **Invia file** / **Invia cartella**.
+- La scheda **PC remoto** permette di sfogliare l'altro computer e **scaricare** gli elementi
+  selezionati (solo con il permesso *file*).
+- I file ricevuti finiscono in *Download\FeliDesk* (modificabile in *Impostazioni › Generale*); non
+  sovrascrivono mai file esistenti.
+- Ogni file è verificato con SHA-256. Windows li considera provenienti da un altro computer.
+- Ciò che il PC controllato ti invia di sua iniziativa richiede la tua conferma.
+- Se il collegamento cade, il trasferimento in corso si interrompe e va ripetuto.
+
+## 6. Accesso non presidiato
+
+*Impostazioni › Sicurezza › Accesso non presidiato*: attivalo, imposta una password di almeno 10
+caratteri e scegli i permessi. Attiva anche *Generale › Avvia FeliDesk con Windows*.
+
+Limiti: dopo un riavvio serve che l'utente abbia effettuato l'accesso a Windows (FeliDesk non è un
+servizio di sistema), e il PC non deve essere in sospensione.
+
+## 7. Riconnessione, preferiti, cronologia
+
+Se la rete cade, chi controlla tenta di ricollegarsi per circa 2 minuti senza richiedere una nuova
+conferma. Chiudendo la sessione da uno dei due lati, la riconnessione è annullata.
+
+I computer collegati compaiono in **Computer** (stella = preferito). In **Dispositivi** puoi
+rinominarli, eliminarli e controllare l'impronta della chiave.
+
+## 8. Risoluzione dei problemi
+
+| Problema | Cosa controllare |
+|---|---|
+| "Server assente" | Il server è acceso? Indirizzo e porta corretti? Firewall e inoltro porte? |
+| "Chiave errata" | Usate l'invito aggiornato (la chiave può essere stata cambiata). |
+| "Il computer non è in linea" | ID corretto, FeliDesk aperto sull'altro PC, stesso server. |
+| "Impossibile stabilire il collegamento diretto" | Attivate il relay sul server e aprite UDP 49160–49200; verificate che la rete non blocchi UDP. |
+| "L'orologio è sbagliato" | Sincronizzate data e ora in Windows (tolleranza 10 minuti). |
+| "La chiave di sicurezza è cambiata" | L'altro ha reinstallato o cambiato PC? Verificate a voce, poi eliminate il dispositivo e riconnettetevi. |
+| Schermo fermo o nero | Sul PC controllato c'è la richiesta UAC o la schermata di blocco: non sono controllabili (vedi limiti). |
+| Clic ignorati su alcune finestre | Il programma è eseguito come amministratore: Windows impedisce l'input da processi normali. |
+
+Il registro è in *Impostazioni › Informazioni › Cartella dati e registro* (`felidesk.log`).
+
+## 9. Limitazioni note
+
+- **Schermata UAC, schermata di blocco e Ctrl+Alt+Canc** non sono accessibili: FeliDesk non installa
+  servizi di sistema e non aggira le protezioni di Windows.
+- Le finestre **eseguite come amministratore** non ricevono mouse e tastiera remoti.
+- Una sola sessione **in entrata** alla volta; fino a 4 sessioni in uscita.
+- Il relay usa solo **UDP**: le reti che bloccano UDP (alcune reti aziendali o pubbliche) non sono supportate.
+- **H.265** richiede un codificatore HEVC sul PC controllato e le *Estensioni video HEVC* su chi guarda.
+  AV1 non è supportato.
+- Schermi **HDR**: i colori trasmessi possono risultare diversi dall'originale.
+- L'audio remoto è quello del dispositivo di uscita predefinito; sul PC controllato continua a sentirsi.
+- La risoluzione massima di codifica è 4096 × 2304.
+- La versione portable non trasferisce l'identità su un altro PC o account (la chiave è protetta da Windows).
+
+## 10. Rimozione
+
+*Impostazioni di Windows › App › FeliDesk › Disinstalla*. Identità e impostazioni
+(`%APPDATA%\FeliDesk`) restano, salvo spuntare l'opzione per eliminarle. Versione portable: chiudi il
+programma ed elimina la cartella (disattiva prima l'avvio con Windows, se attivato).

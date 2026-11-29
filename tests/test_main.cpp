@@ -31,6 +31,7 @@
 #include "session/engine.h"
 #include "video/convert.h"
 #include "video/encoder.h"
+#include "video/host_pipeline.h"
 
 using namespace fd;
 
@@ -38,6 +39,7 @@ namespace {
 
 int gChecks = 0, gFailures = 0;
 bool gInput = false;
+bool gStun = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -350,6 +352,50 @@ void testCodec() {
         CHECK(decoded >= 50);
         CHECK(keys >= 2);  // the forced key frame is honoured
     }
+    // every other GPU in the machine (for example an integrated one) with its own encoder
+    ComPtr<IDXGIFactory1> factory;
+    CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    for (UINT i = 0; factory; ++i) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 desc{};
+        adapter->GetDesc1(&desc);
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
+            (desc.AdapterLuid.LowPart == device.adapterLuid.LowPart &&
+             desc.AdapterLuid.HighPart == device.adapterLuid.HighPart))
+            continue;
+        try {
+            const auto other = video::createDevice(adapter.Get());
+            const auto names = video::listHardwareEncoders(other, Codec::H264);
+            if (names.empty()) {
+                std::printf("    %s: no hardware H.264 encoder\n", other.adapterName.c_str());
+                continue;
+            }
+            video::EncoderConfig config;
+            config.width = 1280;
+            config.height = 720;
+            auto encoder = video::VideoEncoder::create(other, config);
+            auto nv12 = video::createTexture(other.device.Get(), 1280, 720, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET);
+            auto source = video::createTexture(other.device.Get(), 1280, 720, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                               D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+            video::Converter converter(other);
+            converter.toNv12(source.Get(), nv12.Get());
+            int out = 0;
+            double ms = 0;
+            for (int f = 0; f < 30; ++f) {
+                std::vector<video::EncodedFrame> frames;
+                const uint64_t start = steadyUs();
+                CHECK(encoder->encode(nv12.Get(), 1000000 + f * 16667, f == 0, frames));
+                ms += (steadyUs() - start) / 1000.0;
+                out += static_cast<int>(frames.size());
+            }
+            std::printf("    %s: %s (%s), %d of 30 frames out, %.2f ms/frame\n", other.adapterName.c_str(),
+                        encoder->name().c_str(), encoder->hardware() ? "hardware" : "software", out, ms / 30);
+            CHECK(out >= 25);
+        } catch (const std::exception& e) {
+            std::printf("    adapter %ls: %s\n", desc.Description, e.what());
+        }
+    }
 }
 
 void testAudio() {
@@ -418,6 +464,70 @@ void testClipboard() {
             CloseClipboard();
         }
     }
+}
+
+// The fallback path: GDI capture and the software encoder, decoded back on the viewer side.
+void testFallbackPipeline() {
+    Animation animation(640, 360);
+    const auto device = video::createDevice();
+    std::atomic<int> decodedKeys{0};
+    video::VideoReceiver receiver([] {}, [] {});
+    std::atomic<int> shown{0};
+    receiver.setOutput(device, [&] { ++shown; });
+    std::atomic<int> sent{0};
+    uint32_t id = 0;
+    video::StreamSettings settings;
+    settings.forceGdi = true;
+    settings.allowHardware = false;
+    settings.maxHeight = 720;
+    video::HostPipeline::Callbacks cb;
+    cb.frame = [&](const video::EncodedFrame& f, int w, int h, Codec codec, uint64_t at) {
+        VideoChunkHeader head{};
+        head.magic = 'V';
+        head.flags = f.keyFrame ? kVideoKeyFrame : 0;
+        head.codec = static_cast<uint8_t>(codec);
+        head.frameId = ++id;
+        head.frameBytes = static_cast<uint32_t>(f.data.size());
+        head.chunks = static_cast<uint16_t>((f.data.size() + kVideoChunkPayload - 1) / kVideoChunkPayload);
+        head.captureUs = at;
+        head.width = static_cast<uint16_t>(w);
+        head.height = static_cast<uint16_t>(h);
+        for (uint16_t i = 0; i < head.chunks; ++i) {
+            head.chunk = i;
+            const size_t offset = size_t(i) * kVideoChunkPayload;
+            const size_t n = std::min(kVideoChunkPayload, f.data.size() - offset);
+            Bytes packet(sizeof head + n);
+            memcpy(packet.data(), &head, sizeof head);
+            memcpy(packet.data() + sizeof head, f.data.data() + offset, n);
+            receiver.push(packet.data(), packet.size());
+        }
+        ++sent;
+    };
+    video::PipelineStats stats;
+    {
+        video::HostPipeline pipeline(settings, std::move(cb));
+        Sleep(4000);
+        stats = pipeline.stats();
+    }
+    Sleep(300);
+    std::printf("    %s + %s: %d frames sent, %d shown, %.1f fps, encode %.1f ms\n", stats.capture.c_str(),
+                stats.encoder.c_str(), sent.load(), shown.load(), stats.sentFps, stats.encodeMs);
+    CHECK(stats.capture == "GDI");
+    CHECK(!stats.hardware);
+    CHECK(sent > 40);
+    CHECK(shown > 30);
+    receiver.clearOutput();
+}
+
+// Contacts the configured public STUN server; the detected address is not printed.
+void testStun() {
+    if (!gStun) {
+        std::printf("    skipped (run with --stun; sends one STUN request to stun.l.google.com)\n");
+        return;
+    }
+    const std::string address = net::detectPublicAddress(Settings{}.stunServer, 8000);
+    std::printf("    public IPv4 address discovered: %s\n", address.empty() ? "no" : "yes");
+    CHECK(!address.empty());
 }
 
 // ---------------------------------------------------------------- end to end
@@ -619,6 +729,38 @@ void testSessionCodeAndData() {
     });
     CHECK(varied);
 
+    // the picture converts back to RGB exactly as the session window and screenshots do it
+    bool rendered = false;
+    v->receiver().withFrame([&](ID3D11Texture2D* tex, int w, int hgt) {
+        auto rgb = video::createTexture(pair->device.device.Get(), w, hgt, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                        D3D11_BIND_RENDER_TARGET);
+        auto staging = video::createTexture(pair->device.device.Get(), w, hgt, DXGI_FORMAT_B8G8R8A8_UNORM, 0,
+                                            D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+        try {
+            video::Converter converter(pair->device);
+            const RECT all{0, 0, w, hgt};
+            const float black[4] = {0, 0, 0, 1};
+            converter.toRgb(tex, all, rgb.Get(), all, black);
+        } catch (const std::exception& e) {
+            std::printf("    %s\n", e.what());
+            return;
+        }
+        pair->device.context->CopyResource(staging.Get(), rgb.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (SUCCEEDED(pair->device.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) {
+            int lo = 255, hi = 0;
+            for (int y = 0; y < hgt; y += 7)
+                for (int x = 0; x < w; x += 7) {
+                    const int g = static_cast<const uint8_t*>(map.pData)[y * map.RowPitch + x * 4 + 1];
+                    lo = std::min(lo, g);
+                    hi = std::max(hi, g);
+                }
+            rendered = hi - lo > 60;
+            pair->device.context->Unmap(staging.Get(), 0);
+        }
+    });
+    CHECK(rendered);
+
     // quality change
     StreamPreferences prefs = v->snapshot().preferences;
     prefs.quality = Quality::DataSaver;
@@ -667,6 +809,11 @@ void testSessionCodeAndData() {
     // browse the host and download from it
     v->transfers()->browse(pathUtf8(got));
     CHECK(waitFor([&] { return v->transfers()->listing().entries.size() >= 2; }, 5000));
+    // network paths are never opened on behalf of the other side
+    v->transfers()->browse("\\\\localhost\\c$");
+    CHECK(waitFor([&] { return v->transfers()->listing().path == "\\\\localhost\\c$"; }, 5000));
+    CHECK(v->transfers()->listing().failed);
+    CHECK(v->transfers()->listing().entries.empty());
     v->transfers()->download({pathUtf8(got / L"sub" / L"note.txt")});
     const fs::path pulled = pair->viewer->config().downloadDirectory() / L"note.txt";
     CHECK(waitFor([&] { return fs::exists(pulled); }, 10000));
@@ -950,6 +1097,14 @@ void testInputLive() {
         std::printf("    skipped (run with --input; it briefly moves the mouse and types into its own window)\n");
         return;
     }
+    // the events travel through a real session: viewer -> encrypted channel -> host -> SendInput
+    auto pair = Pair::create(L"input");
+    REQUIRE(pair->online());
+    pair->host->config().update([](Settings& s) { s.codeSkipsApproval = true; });
+    auto session = pair->connect(AuthMethod::Code, pair->host->temporaryCode());
+    REQUIRE(session != nullptr);
+    REQUIRE(waitState(session, ViewerState::Active));
+    REQUIRE(waitFor([&] { return session->canControl() && !session->snapshot().monitors.empty(); }, 5000));
     static std::wstring typed;
     static int clicks;
     typed.clear();
@@ -986,8 +1141,7 @@ void testInputLive() {
     const auto monitors = video::enumerateMonitors();
     REQUIRE(!monitors.empty());
     const RECT r = monitors[0].rect;
-    input::InputInjector injector;
-    injector.setMonitor(r);
+    auto send = [&](const InputEvent& event) { session->sendInput(event); };
     auto normal = [&](int px, int py, InputEvent& e) {
         e.x = static_cast<uint16_t>((px - r.left) * 65535.0 / (r.right - r.left - 1) + 0.5);
         e.y = static_cast<uint16_t>((py - r.top) * 65535.0 / (r.bottom - r.top - 1) + 0.5);
@@ -995,7 +1149,7 @@ void testInputLive() {
     InputEvent e{};
     e.type = static_cast<uint8_t>(InputType::MouseMove);
     normal(397, 351, e);
-    injector.apply(e);
+    send(e);
     pump(150);
     POINT now;
     GetCursorPos(&now);
@@ -1003,9 +1157,9 @@ void testInputLive() {
     CHECK(abs(now.x - 397) <= 1 && abs(now.y - 351) <= 1);
     e.type = static_cast<uint8_t>(InputType::MouseButton);
     e.flags = kInputDown | kInputHasPosition;
-    injector.apply(e);
+    send(e);
     e.flags = kInputHasPosition;
-    injector.apply(e);
+    send(e);
     pump(400);
     {
         wchar_t under[128] = L"", front[128] = L"";
@@ -1021,17 +1175,30 @@ void testInputLive() {
             k.scan = static_cast<uint16_t>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
             k.vk = static_cast<uint16_t>(vk);
             k.flags = kInputDown;
-            injector.apply(k);
+            send(k);
             k.flags = 0;
-            injector.apply(k);
+            send(k);
         }
         pump(300);
         CHECK(typed == L"feli" || typed == L"FELI");
     } else {
         std::printf("    keyboard check skipped: the test window could not take the focus\n");
     }
+    // once the owner revokes control, further input is ignored
+    pair->host->hostSession()->setPermissions({true, false, false, false, false});
+    pump(500);
+    e = {};
+    e.type = static_cast<uint8_t>(InputType::MouseMove);
+    normal(500, 420, e);
+    POINT before, after;
+    GetCursorPos(&before);
+    send(e);
+    pump(300);
+    GetCursorPos(&after);
+    CHECK(abs(after.x - 500) > 3 || abs(after.y - 420) > 3 || (before.x == after.x && before.y == after.y));
     SetCursorPos(saved.x, saved.y);
     DestroyWindow(w);
+    session->disconnect();
 }
 
 void testPerformance() {
@@ -1110,6 +1277,7 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
         if (a == L"--input") gInput = true;
+        else if (a == L"--stun") gStun = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }
@@ -1125,6 +1293,8 @@ int wmain(int argc, wchar_t** argv) {
         {"video-codec", testCodec},
         {"audio", testAudio},
         {"clipboard", testClipboard},
+        {"fallback-gdi-software", testFallbackPipeline},
+        {"stun-public", testStun},
         {"server-key", testServerKey},
         {"session-approval", testSessionApproval},
         {"session-code-data", testSessionCodeAndData},

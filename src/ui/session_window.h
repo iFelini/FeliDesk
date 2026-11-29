@@ -1,0 +1,75 @@
+// The window showing a remote computer: GPU rendered video, the collapsible toolbar,
+// side panels and the forwarding of mouse and keyboard.
+#pragma once
+#include "session/viewer_session.h"
+#include "ui/panels.h"
+#include "video/convert.h"
+
+namespace fd::ui {
+
+class SessionWindow : public Window {
+public:
+    explicit SessionWindow(std::shared_ptr<ViewerSession> session);
+    ~SessionWindow() override;
+    void open();
+    void refresh();  // engine state changed
+    void detach();   // stop receiving callbacks before the window goes away
+    const std::shared_ptr<ViewerSession>& session() const { return session_; }
+
+protected:
+    void draw(Ui& ui) override;
+    bool drawUnderlay(ID3D11Texture2D* backBuffer) override;
+    void onClose() override;
+    LRESULT handle(UINT message, WPARAM wParam, LPARAM lParam) override;
+
+private:
+    enum class Panel { None, Chat, Files };
+    enum class Popup { None, Monitors, Quality, Keys };
+
+    void attachOutput();
+    void toolbar(Ui& ui, const ViewerSnapshot& s);
+    void popup(Ui& ui, const ViewerSnapshot& s);
+    void sidePanel(Ui& ui);
+    void statsCard(Ui& ui, const ViewerSnapshot& s);
+    void overlay(Ui& ui, const ViewerSnapshot& s);
+    void setFullscreen(bool on);
+    void togglePanel(Panel panel);
+    void screenshot();
+    void sendKeys(const std::vector<UINT>& keys);
+    bool forwardMouse(UINT message, WPARAM wParam, LPARAM lParam);
+    bool overChrome(float x, float y) const;
+    bool toNormalized(float x, float y, uint16_t& nx, uint16_t& ny, bool clampInside) const;
+    void releaseRemoteInput();
+    void installKeyboardHook(bool on);
+    static LRESULT CALLBACK keyboardProc(int code, WPARAM wParam, LPARAM lParam);
+    bool onRemoteKey(const KBDLLHOOKSTRUCT& key, bool down);
+    HCURSOR remoteCursor(const video::CursorState& cursor);
+
+    std::shared_ptr<ViewerSession> session_;
+    std::shared_ptr<std::atomic<bool>> framePending_ = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<video::Converter> converter_;
+    uint64_t deviceGeneration_ = 0;
+    ChatPanel chat_;
+    FilesPanel files_{true};
+    Panel panel_ = Panel::None;
+    Popup popup_ = Popup::None;
+    bool collapsed_ = false;
+    bool stats_ = false;
+    bool fullscreen_ = false;
+    bool detached_ = false;
+    WINDOWPLACEMENT placement_{sizeof(WINDOWPLACEMENT)};
+    Rect video_{};  // picture area in DIPs
+    std::vector<Rect> chrome_;
+    int remoteW_ = 0, remoteH_ = 0;
+    unsigned buttonsDown_ = 0;
+    HCURSOR cursor_ = nullptr;
+    uint64_t cursorSerial_ = 0;
+    HHOOK hook_ = nullptr;
+    std::set<DWORD> heldKeys_;
+    std::wstring toast_;
+    uint64_t toastUntil_ = 0;
+    std::wstring title_;
+    int seenUnread_ = 0;
+};
+
+}  // namespace fd::ui

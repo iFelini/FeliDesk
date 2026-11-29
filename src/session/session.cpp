@@ -112,18 +112,27 @@ void SessionBase::startServices(bool host) {
         if (files_) return;
     }
     files::TransferManager::Hooks hooks;
-    // The manager is destroyed before the session (stopServices), so `this` stays valid.
-    hooks.send = [this](const void* data, size_t size) {
-        auto p = peer();
+    // A transfer thread can briefly outlive the session, hence the weak references.
+    std::weak_ptr<SessionBase> weak = weak_from_this();
+    hooks.send = [weak](const void* data, size_t size) {
+        auto self = weak.lock();
+        auto p = self ? self->peer() : nullptr;
         return p && p->sendBinary(net::Chan::File, data, size);
     };
-    hooks.buffered = [this]() -> size_t {
-        auto p = peer();
+    hooks.buffered = [weak]() -> size_t {
+        auto self = weak.lock();
+        auto p = self ? self->peer() : nullptr;
         return p ? p->buffered(net::Chan::File) : 0;
     };
-    hooks.downloadDir = [this] { return services_.config().downloadDirectory(); };
-    hooks.allowed = [this] { return effectivePermissions().files; };
-    hooks.changed = [this] { services_.changed(); };
+    Config* config = &services_.config();
+    hooks.downloadDir = [config] { return config->downloadDirectory(); };
+    hooks.allowed = [weak] {
+        auto self = weak.lock();
+        return self && self->effectivePermissions().files;
+    };
+    hooks.changed = [weak] {
+        if (auto self = weak.lock()) self->services_.changed();
+    };
     auto manager = std::make_shared<files::TransferManager>(host, std::move(hooks));
     std::lock_guard lock(mutex_);
     files_ = std::move(manager);

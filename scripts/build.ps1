@@ -19,6 +19,8 @@ cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
     if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
 }
 
+# compilers and CMake write progress to stderr; success is judged by the exit code
+$ErrorActionPreference = 'Continue'
 $build = Join-Path $root "build\$Config"
 if (-not (Test-Path (Join-Path $build 'build.ninja'))) {
     & $cmake -S $root -B $build -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_BUILD_TYPE=$Config"

@@ -66,6 +66,7 @@ private:
     uint64_t lastKeyRequest_ = 0;
     uint64_t bytes_ = 0, lost_ = 0;
 
+    std::mutex presentMutex_;  // guards the textures against clearOutput()
     std::mutex outputMutex_;
     Device device_;
     std::function<void()> frameReady_;

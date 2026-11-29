@@ -1,0 +1,130 @@
+# FeliDesk 1.0.0 – rapporto dei test
+
+Data: 29 novembre 2026. Tutte le prove sono state eseguite **su un solo computer**.
+
+## Ambiente
+
+| | |
+|---|---|
+| Sistema | Windows 11 Pro 64 bit, build 26300 |
+| CPU / RAM | AMD Ryzen 5 7600 (12 thread) / 31 GB |
+| GPU | NVIDIA GeForce RTX 4070 SUPER (monitor 2560 × 1440), AMD Radeon integrata |
+| Scala schermo | 100 % |
+| Compilatore | MSVC 14.44 (Visual Studio Build Tools 2022), Release |
+
+## Come ripetere i test
+
+```powershell
+.\build\Release\bin\felidesk_tests.exe --input --stun --perf 60
+```
+
+`--input` muove per un istante il mouse e scrive in una finestra di prova; `--stun` invia una
+richiesta STUN a `stun.l.google.com`; la suite apre finestre di prova animate, usa per un momento gli
+appunti (solo se contengono testo, poi li ripristina) e avvia server locali: Windows può mostrare la
+richiesta del firewall.
+
+## Suite automatica: 19 test, 646 controlli, 0 errori
+
+| Test | Cosa verifica |
+|---|---|
+| crypto | firme, derivazione ID, identità DPAPI (file alterato rifiutato), HMAC con vettore RFC 4231 |
+| pake | J-PAKE: stessa password → stessa chiave; password diversa → chiavi diverse |
+| envelope | firme dei messaggi, replay, destinatario errato, mittente falsificato, orologio errato |
+| paths-urls | percorsi pericolosi rifiutati, indirizzi server e inviti |
+| config | salvataggio impostazioni, segreti cifrati nel file, revoca |
+| input-mapping | coordinate su monitor principale e a sinistra |
+| png | codifica e decodifica |
+| video-codec | NVENC, AMD AMF e codificatore software Microsoft: codifica, fotogramma chiave forzato, decodifica |
+| audio | cattura loopback → Opus → riproduzione (silenziata) |
+| clipboard | scrittura e rilevazione degli appunti |
+| fallback-gdi-software | cattura GDI + codifica software, fotogrammi decodificati |
+| stun-public | scoperta dell'indirizzo pubblico tramite STUN reale |
+| server-key | chiave del server errata rifiutata |
+| session-approval | utente non in linea, rifiuto, nessun video prima del consenso, sola visualizzazione, permessi modificati in corso, interruzione dal proprietario |
+| session-code-data | codice errato/corretto, 60 fps, immagine verificata e convertita, cambio qualità (720p/30), chat, cartella con file da 24 MiB nei due sensi con confronto byte per byte, percorsi di rete rifiutati, annullamento senza residui, riconnessione automatica, chiave fissata cambiata |
+| session-unattended-limits | password non presidiata, dispositivo autorizzato e revoca, blocco dopo tentativi errati e nuovo codice, connessioni disattivate |
+| session-relay | client TURN indipendente: credenziali errate rifiutate, allocazione e inoltro nei due sensi |
+| input-live | clic e tasti attraverso una sessione reale fino a una finestra; ignorati dopo la revoca del permesso |
+| performance | misure riportate sotto |
+
+## Prestazioni (loopback sullo stesso PC)
+
+Contenuto di prova: finestra 1920 × 1080 con rettangoli in movimento a 60 fps, 60 secondi per riga.
+Host e controllo girano nello stesso processo di prova.
+
+| Uscita | FPS medi (minimo) | Bitrate | Cattura → decodificato | Codifica | Decodifica | CPU host + controllo | Memoria privata | Persi |
+|---|---|---|---|---|---|---|---|---|
+| 1920 × 1080 | 59,9 (56,6) | 4,1 Mbit/s | 4,5 ms | 4,0 ms | 0,20 ms | 11,6 % di un core | 215 MiB | 0 |
+| 2560 × 1440 | 59,9 (58,6) | 3,7 Mbit/s | 6,4 ms | 5,9 ms | 0,20 ms | 8,6 % di un core | 254 MiB | 0 |
+
+La CPU include l'animazione di prova (2,6 % di un core da sola).
+
+**Come leggere questi numeri.** La latenza non include la visualizzazione sul monitor di chi guarda,
+né il ritardo di rete: su Internet va aggiunto circa metà del ping. Il contenuto di prova si comprime
+molto bene: video e giochi richiedono più banda (il limite automatico per 1440p60 è circa 19 Mbit/s).
+
+Trasferimento file in loopback: 24 MiB a 25–49 MiB/s nelle diverse esecuzioni.
+
+### Consumi dell'applicazione (due istanze reali)
+
+| Situazione | CPU (% di un core) | Memoria privata |
+|---|---|---|
+| Aperta, inattiva | 0,05 | 70 MiB |
+| Nell'area di notifica | 0,00 | 70 MiB |
+| Sessione con schermo quasi fermo, lato controllato | 0,8 | 180 MiB |
+| Sessione con schermo quasi fermo, lato controllo | 1,6 | 126 MiB |
+| FeliDeskServer inattivo | – | 3 MiB |
+
+## Prove sull'interfaccia (applicazione reale, due istanze, server locale)
+
+Le finestre sono state catturate e azionate tramite messaggi di Windows.
+
+Verificati: schermata iniziale in italiano e inglese; primo avvio con riquadro di configurazione e
+applicazione di un invito; Dispositivi; Impostazioni (generale, sicurezza, rete); finestra di
+richiesta con codice di verifica identico sui due lati; sessione con video; barra strumenti,
+statistiche, menu qualità, chat nei due sensi, pannello file e navigazione del PC remoto, salvataggio
+schermata, pannello permessi, indicatore, schermata di fine sessione; dimensione minima 760 × 560.
+
+Verificati end-to-end:
+- un clic remoto sul pulsante **Disconnetti** dell'indicatore viene **ignorato**;
+- la combinazione reale **Ctrl+Alt+F12** chiude la sessione;
+- l'interruttore *Avvia con Windows* scrive e rimuove la voce di avvio;
+- installer: installazione silenziosa, aggiornamento con programma aperto, disinstallazione senza
+  residui nella cartella, nel registro e nel menu Start; finestra interattiva e sua chiusura.
+
+## Difetti trovati con le prove e corretti
+
+1. Coordinate errate di un pixel sui monitor a sinistra del principale.
+2. L'opzione "solo relay" non garantiva il percorso tramite relay: rimossa.
+3. Finestra di sessione senza video (flag errato sulla texture): corretto e coperto da un test.
+4. Barra della sessione con il pulsante di disconnessione tagliato.
+5. Consumo inutile da ridisegni continui (4 % di un core da inattivo; indicatore animato).
+6. Installer che restava in memoria dopo la chiusura.
+7. Percorsi di rete accettati nelle richieste di file remote.
+8. Opzione H.265 mostrata anche quando il PC non poteva decodificarlo.
+
+## NON verificato
+
+Queste funzioni o condizioni **non sono state provate**; vanno controllate con il tuo amico.
+
+- **Collegamento tra due computer e tra reti diverse** (Internet, NAT, CGNAT, IPv6, relay remoto):
+  sono provati solo il collegamento locale, la scoperta STUN e il funzionamento del relay in locale.
+- Perdita di pacchetti, latenza elevata, banda ridotta: l'adattamento del bitrate non è stato misurato.
+- Windows 10; scale dello schermo diverse da 100 %; più monitor; schermi 4K, ruotati o HDR.
+- Intel Quick Sync (nessuna GPU Intel disponibile); H.265 (manca il decodificatore); AMD AMF è
+  provato solo in codifica.
+- Ascolto reale dell'audio remoto (provata solo la catena con uscita silenziata).
+- Appunti condivisi tra due PC distinti (sullo stesso PC condividono gli stessi appunti).
+- Trascinamento di file e finestre di scelta file, schermo intero, menu dell'icona di notifica,
+  combinazioni di tasti dal menu, cattura di tasto Windows/Alt+Tab dalla tastiera fisica.
+- Accesso non presidiato dopo un riavvio; sessioni di lunga durata (oltre pochi minuti).
+- Server con certificato TLS (`wss://`).
+- Verifica di sicurezza indipendente.
+
+## Checklist consigliata per la prima prova a due
+
+1. Installate la stessa versione e configurate il server (guida, capitolo 2).
+2. Provate prima dalla stessa rete, poi da reti diverse (per esempio hotspot del telefono).
+3. Nelle statistiche controllate *Percorso*: "Diretto (P2P)" o "Tramite relay".
+4. Provate video in movimento, audio, tastiera italiana (AltGr), un file grande e gli appunti.
+5. Staccate la rete per 20 secondi e verificate la riconnessione.

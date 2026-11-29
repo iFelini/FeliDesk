@@ -36,6 +36,7 @@ void VideoReceiver::setOutput(const Device& device, std::function<void()> frameR
 }
 
 void VideoReceiver::clearOutput() {
+    std::lock_guard present(presentMutex_);  // waits for a picture being copied
     std::lock_guard lock(outputMutex_);
     frameReady_ = nullptr;
     device_ = {};
@@ -133,6 +134,7 @@ bool VideoReceiver::takeNext(Frame& out) {
 }
 
 void VideoReceiver::present(const DecodedImage& image) {
+    std::lock_guard presenting(presentMutex_);
     Device device;
     {
         std::lock_guard lock(outputMutex_);
@@ -147,8 +149,10 @@ void VideoReceiver::present(const DecodedImage& image) {
     if (textures_[back]) textures_[back]->GetDesc(&desc);
     ComPtr<ID3D11Device> owner;
     if (textures_[back]) textures_[back]->GetDevice(&owner);
+    // the video processor only accepts input textures that carry the render target flag
     if (!textures_[back] || desc.Width != w || desc.Height != h || owner.Get() != device.device.Get())
-        textures_[back] = createTexture(device.device.Get(), w, h, DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE);
+        textures_[back] = createTexture(device.device.Get(), w, h, DXGI_FORMAT_NV12,
+                                        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
     D3D11_BOX box{static_cast<UINT>(image.visible.left), static_cast<UINT>(image.visible.top), 0,
                   static_cast<UINT>(image.visible.left) + w, static_cast<UINT>(image.visible.top) + h, 1};
     device.context->CopySubresourceRegion(textures_[back].Get(), 0, 0, 0, 0, image.texture, image.subresource, &box);

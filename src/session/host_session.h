@@ -55,6 +55,8 @@ private:
     void applyPermissions();
     void applyStreamSettings(const Json& settings);
     void startVideo();
+    void stopVideo();
+    void releaseInput();
     void tick();
     void setState(HostState state);
     void fail(const char* reason);
@@ -81,6 +83,7 @@ private:
     std::unique_ptr<video::HostPipeline> video_;
     std::unique_ptr<audio::AudioSender> audio_;
     input::InputInjector injector_;
+    std::mutex inputGate_;
     std::vector<video::MonitorInfo> monitors_;
     uint32_t frameId_ = 0;
     uint64_t inputWindow_ = 0;

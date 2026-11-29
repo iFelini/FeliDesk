@@ -393,7 +393,24 @@ void HostSession::startVideo() {
         send({{"t", "monitors"}, {"list", list}, {"current", current}});
     };
     cb.error = [this](const std::string&) { send({{"t", "video_error"}}); };
-    video_ = std::make_unique<video::HostPipeline>(stream_, std::move(cb));
+    auto pipeline = std::make_unique<video::HostPipeline>(stream_, std::move(cb));
+    std::lock_guard lock(mutex_);
+    video_ = std::move(pipeline);
+}
+
+void HostSession::stopVideo() {
+    std::unique_ptr<video::HostPipeline> old;
+    {
+        std::lock_guard lock(mutex_);
+        old = std::move(video_);
+    }
+    // joining the video thread happens outside the lock
+}
+
+// Releases keys and buttons held by the viewer; no input can slip in afterwards.
+void HostSession::releaseInput() {
+    std::lock_guard lock(inputGate_);
+    injector_.releaseAll();
 }
 
 void HostSession::applyPermissions() {
@@ -402,14 +419,14 @@ void HostSession::applyPermissions() {
     filesAllowed_ = p.files;
     clipboardAllowed_ = p.clipboard;
     if (p.view && !video_) startVideo();
-    if (!p.view && video_) video_.reset();
+    if (!p.view && video_) stopVideo();
     if (p.audio && wantAudio_ && !audio_) {
         audio_ = std::make_unique<audio::AudioSender>([this](const Bytes& packet) {
             if (auto peer = this->peer()) peer->sendBinary(net::Chan::Audio, packet.data(), packet.size());
         });
     }
     if ((!p.audio || !wantAudio_) && audio_) audio_.reset();
-    if (!p.control) injector_.releaseAll();
+    if (!p.control) releaseInput();
     setClipboardSync(p.clipboard && wantClipboard_);
     if (!p.files)
         if (auto files = transfers()) files->abortAll("denied");
@@ -435,7 +452,9 @@ void HostSession::setPermissions(const Permissions& permissions) {
 }
 
 void HostSession::onInput(const uint8_t* data, size_t size) {
-    if (!inputAllowed_ || size != sizeof(InputEvent)) return;
+    if (size != sizeof(InputEvent)) return;
+    std::lock_guard gate(inputGate_);
+    if (!inputAllowed_) return;
     // a sane upper bound protects the desktop from input floods
     const uint64_t now = steadyMs();
     if (now - inputWindow_ >= 1000) {
@@ -473,14 +492,12 @@ void HostSession::end(const std::string& reason, bool revoke) {
         services_.endAuthAttempt(false, method_);
     }
     audio_.reset();
-    std::unique_ptr<video::HostPipeline> video;
     {
         std::lock_guard lock(mutex_);
-        video = std::move(video_);
         state_ = HostState::Ended;
     }
-    video.reset();
-    injector_.releaseAll();
+    stopVideo();
+    releaseInput();
     stopServices();
     if (auto p = peer()) {
         std::weak_ptr<net::Peer> wp = p;

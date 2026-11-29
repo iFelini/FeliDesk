@@ -1,0 +1,65 @@
+# FeliDesk – modello di sicurezza
+
+## Identità
+- Alla prima esecuzione ogni PC genera una coppia di chiavi **ECDSA P-256** (Windows CNG). La chiave
+  privata è salvata cifrata con **DPAPI**, legata all'account Windows.
+- L'**ID** di 9 cifre è derivato dalla chiave pubblica con PBKDF2-SHA256 (100 000 iterazioni). È un
+  indirizzo, non una prova di identità: 9 cifre non bastano a escludere che qualcuno cerchi una
+  seconda chiave con lo stesso ID (la derivazione lenta lo rende costoso, non impossibile).
+  L'autenticità si basa sui punti seguenti.
+
+## Avvio della connessione
+- Ogni messaggio di segnalazione è **firmato** dal mittente e include destinatario, orario (±10 minuti)
+  e numero usa-e-getta: manomissioni, falsi mittenti e **replay** vengono scartati.
+- La firma copre l'SDP con l'**impronta del certificato DTLS**: il server non può inserirsi nel canale.
+- Alla prima connessione riuscita chi controlla memorizza la chiave del computer remoto
+  (**key pinning**). Se cambia, la connessione viene rifiutata.
+
+## Canale
+- Trasporto **WebRTC**: DTLS 1.2 (Mbed TLS) con SCTP. Tutto il traffico (video, audio, comandi, file,
+  appunti, chat) è cifrato **end-to-end**, anche quando passa dal relay.
+
+## Autenticazione reciproca
+- **Codice di verifica** a 6 cifre derivato da chiavi, impronte DTLS e numeri casuali di entrambi,
+  con *commit-reveal*: nessuna delle parti (né un intermediario) può sceglierlo. Confrontarlo a voce
+  rivela un intermediario che si spacci per l'altro con una chiave diversa.
+- **Codice temporaneo** e **password** usano **EC J-PAKE** (Mbed TLS): il segreto non viene mai
+  trasmesso, chi intercetta non può provarlo offline, e la conferma è legata al canale cifrato.
+  Entrambe le parti dimostrano di conoscerlo.
+- La password non presidiata viene trasformata con PBKDF2-SHA256 (200 000 iterazioni, legata alla
+  chiave del computer) e il risultato è salvato cifrato con DPAPI. La password non è memorizzata.
+- Dopo 5 tentativi falliti gli accessi con codice/password si bloccano per tempi crescenti (da 1
+  minuto a 1 ora); dopo 3 codici errati il codice cambia. Un tentativo alla volta.
+
+## Autorizzazioni
+- Senza un'autorizzazione esplicita **ogni richiesta attende il proprietario**; il pulsante *Accetta*
+  si attiva dopo un breve ritardo e non è mai predefinito.
+- Permessi separati per schermo, mouse/tastiera, audio, file e appunti, verificati **sul computer
+  controllato** e modificabili durante la sessione.
+- L'accesso non presidiato è disattivato in origine. I dispositivi autorizzati sono elencati e
+  revocabili; l'elenco è salvato cifrato con DPAPI.
+- La riconnessione automatica usa un gettone casuale in memoria, valido per la stessa chiave e per
+  pochi minuti; viene annullato quando una delle parti chiude volontariamente la sessione.
+
+## Controllo da parte del proprietario
+- Indicatore sempre in primo piano durante ogni sessione, non chiudibile.
+- **Ctrl+Alt+F12**, pulsante *Disconnetti* e menu dell'icona di notifica interrompono subito.
+- Le finestre di FeliDesk ignorano mouse e tastiera iniettati da una sessione remota.
+- Nessuna modalità invisibile, nessun servizio di sistema, nessun aggiramento di UAC o blocco schermo.
+
+## File e appunti
+- Percorsi ricevuti convalidati (niente percorsi assoluti, `..`, nomi riservati, flussi alternativi),
+  nessuna sovrascrittura, verifica SHA-256, contrassegno "proveniente da Internet".
+- I contenuti degli appunti che i gestori di password marcano come privati non vengono inviati.
+
+## Limiti da conoscere
+- **Chi ha il permesso di controllo ha, di fatto, i tuoi poteri sul PC** (può avviare programmi e
+  modificare file con il tuo account, compresi i file di configurazione di FeliDesk). Concedilo solo a
+  persone di cui ti fidi.
+- La protezione delle finestre di FeliDesk blocca l'input iniettato da FeliDesk; non può impedire
+  azioni indirette di chi controlla il PC con altri programmi.
+- Un malware già presente nel tuo account può leggere ciò che leggi tu, DPAPI inclusa.
+- Il server di rendezvous vede i metadati (ID, IP, orari).
+- Chi conosce la chiave del server può tentare di inviarti richieste di connessione (limitate in
+  frequenza); le puoi disattivare in *Impostazioni › Sicurezza*.
+- Il codice non è stato sottoposto a una verifica di sicurezza indipendente.

@@ -203,7 +203,7 @@ void ViewerSession::onOpen() {
 
 Json ViewerSession::settingsJson() const {
     std::lock_guard lock(mutex_);
-    const bool hevc = preferences_.hevc && hevcHost_ && video::VideoDecoder::supports(Codec::Hevc);
+    const bool hevc = preferences_.hevc && hevcHost_;
     return {{"quality", static_cast<int>(preferences_.quality)},
             {"maxHeight", preferences_.maxHeight},
             {"fps", preferences_.fps},
@@ -326,7 +326,8 @@ void ViewerSession::onAccepted(const Json& m) {
         std::lock_guard lock(mutex_);
         granted_ = Permissions::fromJson(m.value("perms", Json::object()));
         peerName_ = m.value("name", peerName_).substr(0, 64);
-        hevcHost_ = m.value("hevc", false);
+        // offer HEVC only when the host can encode it and this PC can decode it
+        hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
         if (token && token->size() == 32) token_ = *token;
         videoError_ = false;
         if (!reconnect) activeSince_ = steadyMs();

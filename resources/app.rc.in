@@ -1,0 +1,36 @@
+#include <winver.h>
+#pragma code_page(65001)
+
+101 ICON "@CMAKE_SOURCE_DIR@/resources/felidesk.ico"
+
+201 RCDATA "@CMAKE_SOURCE_DIR@/third_party/fonts/Outfit-Light.ttf"
+202 RCDATA "@CMAKE_SOURCE_DIR@/third_party/fonts/Outfit-Regular.ttf"
+203 RCDATA "@CMAKE_SOURCE_DIR@/third_party/fonts/Outfit-Medium.ttf"
+204 RCDATA "@CMAKE_SOURCE_DIR@/third_party/fonts/Outfit-SemiBold.ttf"
+
+1 24 "@CMAKE_SOURCE_DIR@/resources/app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041004b0"
+        BEGIN
+            VALUE "CompanyName", "FeliDesk"
+            VALUE "FileDescription", "FeliDesk"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "FeliDesk"
+            VALUE "OriginalFilename", "FeliDesk.exe"
+            VALUE "ProductName", "FeliDesk"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0410, 1200
+    END
+END

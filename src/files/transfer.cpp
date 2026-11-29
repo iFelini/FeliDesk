@@ -2,6 +2,7 @@
 
 #include <knownfolders.h>
 #include <objbase.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <chrono>
@@ -27,6 +28,13 @@ struct DataHeader {
     uint64_t offset;
 };
 #pragma pack(pop)
+
+// Remote requests may only name files on lettered drives. Network (UNC) and device paths
+// are refused: opening them would let the other side make this PC authenticate elsewhere.
+bool onLocalDrive(const fs::path& p) {
+    const std::wstring& s = p.native();
+    return s.size() >= 3 && iswalpha(s[0]) && s[1] == L':' && (s[2] == L'\\' || s[2] == L'/');
+}
 
 struct Rate {
     uint64_t at = 0, bytes = 0;
@@ -455,7 +463,7 @@ void TransferManager::onJson(const Json& j) {
         for (const Json& p : j.value("paths", Json::array())) {
             if (!p.is_string() || paths.size() >= 256) continue;
             const fs::path path = utf8Path(p.get<std::string>());
-            if (path.is_absolute()) paths.push_back(path);
+            if (onLocalDrive(path)) paths.push_back(path);
         }
         sendPaths(paths, true);
     }
@@ -652,7 +660,11 @@ void TransferManager::list(uint32_t request, const std::string& path) {
     if (path.empty()) {
         for (const GUID* id : {&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Pictures}) {
             const fs::path p = knownFolder(*id);
-            if (!p.empty()) add(pathUtf8(p.filename()), p, true, 0);
+            if (p.empty()) continue;
+            // the name Explorer shows, e.g. "Documenti" for the Documents folder
+            SHFILEINFOW info{};
+            const bool named = SHGetFileInfoW(p.c_str(), 0, &info, sizeof info, SHGFI_DISPLAYNAME) != 0;
+            add(named ? narrow(info.szDisplayName) : pathUtf8(p.filename()), p, true, 0);
         }
         wchar_t drives[512];
         const DWORD n = GetLogicalDriveStringsW(511, drives);
@@ -660,7 +672,7 @@ void TransferManager::list(uint32_t request, const std::string& path) {
     } else {
         const fs::path dir = utf8Path(path);
         std::error_code ec;
-        if (!dir.is_absolute() || !fs::is_directory(dir, ec)) {
+        if (!onLocalDrive(dir) || !fs::is_directory(dir, ec)) {
             reply["failed"] = true;
         } else {
             if (dir != dir.root_path()) reply["parent"] = pathUtf8(dir.parent_path());

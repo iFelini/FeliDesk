@@ -1,6 +1,7 @@
 #include "net/peer.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <thread>
 
 #include "core/log.h"
@@ -287,6 +288,54 @@ PeerStats Peer::stats() const {
     } catch (const std::exception&) {
     }
     return s;
+}
+
+}  // namespace fd::net
+namespace fd::net {
+
+std::string detectPublicAddress(const std::string& stunServer, unsigned timeoutMs) {
+    initNetworking();
+    struct Result {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::string address;
+        bool done = false;
+    };
+    auto result = std::make_shared<Result>();
+    try {
+        rtc::Configuration config;
+        config.disableAutoNegotiation = true;
+        config.iceServers.emplace_back(stunServer.rfind("stun:", 0) == 0 ? stunServer : "stun:" + stunServer);
+        rtc::PeerConnection pc(config);
+        pc.onLocalCandidate([result](rtc::Candidate c) {
+            auto address = c.address();
+            if (c.type() == rtc::Candidate::Type::ServerReflexive && c.family() == rtc::Candidate::Family::Ipv4 &&
+                address) {
+                std::lock_guard lock(result->mutex);
+                result->address = *address;
+                result->done = true;
+                result->cv.notify_all();
+            }
+        });
+        pc.onGatheringStateChange([result](rtc::PeerConnection::GatheringState state) {
+            if (state != rtc::PeerConnection::GatheringState::Complete) return;
+            std::lock_guard lock(result->mutex);
+            result->done = true;
+            result->cv.notify_all();
+        });
+        auto channel = pc.createDataChannel("probe");
+        pc.setLocalDescription();
+        {
+            std::unique_lock lock(result->mutex);
+            result->cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return result->done; });
+        }
+        pc.resetCallbacks();
+        pc.close();
+    } catch (const std::exception& e) {
+        FD_WARN("public address detection failed: {}", e.what());
+    }
+    std::lock_guard lock(result->mutex);
+    return result->address;
 }
 
 }  // namespace fd::net
