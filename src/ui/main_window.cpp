@@ -271,11 +271,17 @@ void MainWindow::home(Ui& ui, Rect area) {
     const float heroH = thisComputerHeight(leftW), connectH = connectHeight();
     const float listH = 360;
     const float columnH = heroH + kGap + connectH;
-    const float needed = (setup ? bannerH + kGap : 0) + columnH + (wide ? 0 : kGap + listH);
+    const update::State newer = App::get().updater().snapshot().state;
+    const bool offer = newer == update::State::Available || newer == update::State::Downloading ||
+                       newer == update::State::Installing;
+    const float offerH = offer ? 72.0f : 0.0f;
+    const float needed =
+        (offer ? offerH + kGap : 0) + (setup ? bannerH + kGap : 0) + columnH + (wide ? 0 : kGap + listH);
 
     const float offset = ui.beginScroll("home", area);
     const float gutter = needed > area.h + 0.5f ? 10.0f : 0.0f;  // room for the scroll bar
     Rect body{area.x, area.y - offset, area.w - gutter, std::max(area.h, needed)};
+    if (offer) updateBanner(ui, body.takeTop(offerH, kGap));
     if (setup) setupBanner(ui, body.takeTop(bannerH, kGap));
     Rect left = wide ? body.takeLeft(leftW, kGap) : body;
     // in the two column layout both cards grow so that the columns end level
@@ -325,6 +331,133 @@ void MainWindow::setupBanner(Ui& ui, const Rect& r) {
     const bool enter = ui.textInput("setup.invite", row, invite_, o);
     if (ui.button("setup.use", useButton, use, ButtonKind::Light, nullptr, !invite_.empty()) || enter)
         ui.defer([this] { useInvite(invite_); });
+}
+
+namespace {
+std::wstring updateErrorText(const std::string& e) {
+    if (e == "network") return tr(L"GitHub non raggiungibile. Riprova più tardi.", L"GitHub cannot be reached.");
+    if (e == "access")
+        return tr(L"Nessuna versione visibile: controlla di avere accesso alla repository e che l'app GitHub vi "
+                  L"sia installata.",
+                  L"No release visible: check your access to the repository and that the GitHub App is installed.");
+    if (e == "signature")
+        return tr(L"File rifiutato: la firma non corrisponde. Non è stato installato nulla.",
+                  L"File refused: the signature does not match. Nothing was installed.");
+    if (e == "expired") return tr(L"Accesso scaduto: accedi di nuovo.", L"Sign-in expired: sign in again.");
+    if (e == "login") return tr(L"Accesso a GitHub non riuscito.", L"Could not sign in to GitHub.");
+    if (e == "write") return tr(L"Impossibile salvare il file scaricato.", L"Cannot save the download.");
+    if (e == "launch") return tr(L"Impossibile avviare l'installazione.", L"Cannot start the setup.");
+    return {};
+}
+}  // namespace
+
+void MainWindow::requestUpdate() {
+    Engine& engine = App::get().engine();
+    bool busy = engine.hostSession() != nullptr;
+    for (const auto& v : engine.viewers()) busy = busy || v->snapshot().state != ViewerState::Ended;
+    if (busy && steadyMs() > updateConfirmUntil_) {
+        updateConfirmUntil_ = steadyMs() + 6000;
+        toast(tr(L"C'è una sessione in corso e verrà chiusa: premi ancora per aggiornare",
+                 L"A session is running and will be closed: press again to update"));
+        invalidate();
+        return;
+    }
+    App::get().updater().install();
+}
+
+void MainWindow::updateBanner(Ui& ui, const Rect& r) {
+    Canvas& c = ui.c;
+    const update::Snapshot s = App::get().updater().snapshot();
+    c.fill(r, Color(kBlue, 0.16f), 26);
+    c.stroke(r, Color(kBlue, 0.65f), 26, 1.2f, true);
+    Rect inner = r.inset(22, 14);
+    const std::wstring go = tr(L"Aggiorna", L"Update");
+    const Rect button = inner.takeRight(ui.buttonWidth(go, true, 40) + 12, 16);
+    const std::wstring title = tr(L"Nuova versione di FeliDesk: ", L"New FeliDesk version: ") + widen(s.latest);
+    std::wstring detail = updateErrorText(s.error);
+    if (s.state == update::State::Downloading)
+        detail = tr(L"Scaricamento… ", L"Downloading… ") + std::to_wstring(s.percent) + L"%";
+    else if (s.state == update::State::Installing)
+        detail = tr(L"Installazione in corso: FeliDesk si riavvia.", L"Installing: FeliDesk will restart.");
+    else if (detail.empty())
+        detail = tr(L"ID e impostazioni restano. FeliDesk si riavvia.", L"ID and settings are kept. FeliDesk restarts.");
+    c.text(title, inner.takeTop(22, 2), {15.5f, Weight::SemiBold});
+    c.text(detail, inner, {12.5f, Weight::Light, kTextSoft});
+    if (ui.button("update.banner", {button.x, button.cy() - 20, button.w, 40}, go, ButtonKind::Primary,
+                  icon::kDownload, s.state == update::State::Available))
+        ui.defer([this] { requestUpdate(); });
+}
+
+void MainWindow::updates(Ui& ui, Rect& area) {
+    using update::State;
+    update::Updater& updater = App::get().updater();
+    const update::Snapshot s = updater.snapshot();
+    section(ui, area, tr(L"Aggiornamenti", L"Updates"));
+    std::wstring status;
+    switch (s.state) {
+        case State::Unavailable:
+            status = App::get().options().portable
+                         ? tr(L"Gli aggiornamenti automatici sono nella versione installata.",
+                              L"Automatic updates are part of the installed edition.")
+                         : tr(L"Aggiornamenti non disponibili in questa copia.", L"Updates are off in this copy.");
+            break;
+        case State::SignedOut:
+            status = tr(L"Accedi con GitHub per ricevere le nuove versioni dalla vostra repository.",
+                        L"Sign in with GitHub to receive new versions from your repository.");
+            break;
+        case State::SigningIn:
+            status = tr(L"Apri GitHub, inserisci questo codice e conferma:",
+                        L"Open GitHub, type this code and confirm:");
+            break;
+        case State::Checking: status = tr(L"Controllo in corso…", L"Checking…"); break;
+        case State::UpToDate: status = tr(L"Nessuna versione più nuova.", L"No newer version."); break;
+        case State::Available:
+            status = tr(L"È disponibile la versione ", L"Version available: ") + widen(s.latest);
+            break;
+        case State::Downloading:
+            status = tr(L"Scaricamento… ", L"Downloading… ") + std::to_wstring(s.percent) + L"%";
+            break;
+        case State::Installing:
+            status = tr(L"Installazione in corso: FeliDesk si riavvia.", L"Installing: FeliDesk will restart.");
+            break;
+    }
+    note(ui, area, status, kTextSoft);
+    if (const std::wstring problem = updateErrorText(s.error); !problem.empty())
+        note(ui, area, problem, Color(0xFF9A9E));
+    if (s.state == State::SigningIn)
+        ui.c.text(widen(s.userCode), area.takeTop(40, 10),
+                  {28, Weight::SemiBold, kText, Align::Start, Align::Center, false, 2.0f});
+    if (s.state == State::Unavailable) return;
+    Rect row = area.takeTop(40, 8);
+    auto action = [&](const char* id, const std::wstring& text, ButtonKind kind) {
+        return ui.button(id, row.takeLeft(ui.buttonWidth(text, false, 40), 10), text, kind);
+    };
+    if (s.state == State::SignedOut) {
+        if (action("update.signin", tr(L"Accedi con GitHub", L"Sign in with GitHub"), ButtonKind::Primary))
+            updater.signIn();
+        return;
+    }
+    if (s.state == State::SigningIn) {
+        if (action("update.open", tr(L"Apri GitHub", L"Open GitHub"), ButtonKind::Primary)) {
+            App::copyText(widen(s.userCode));
+            const std::string uri = s.verificationUri;
+            ui.defer([uri] { App::openGitHub(uri); });
+        }
+        if (action("update.copy", tr(L"Copia codice", L"Copy code"), ButtonKind::Ghost)) {
+            App::copyText(widen(s.userCode));
+            toast(tr(L"Codice copiato", L"Code copied"));
+        }
+        if (action("update.cancel", tr(L"Annulla", L"Cancel"), ButtonKind::Ghost)) updater.cancelSignIn();
+        return;
+    }
+    if (s.state == State::Available && action("update.install", tr(L"Aggiorna", L"Update"), ButtonKind::Primary))
+        ui.defer([this] { requestUpdate(); });
+    if ((s.state == State::Available || s.state == State::UpToDate) &&
+        action("update.check", tr(L"Controlla ora", L"Check now"), ButtonKind::Ghost))
+        updater.check();
+    if ((s.state == State::Available || s.state == State::UpToDate) &&
+        action("update.signout", tr(L"Esci da GitHub", L"Sign out of GitHub"), ButtonKind::Ghost))
+        updater.signOut();
 }
 
 void MainWindow::useInvite(const std::wstring& text) {
@@ -1308,6 +1441,8 @@ float MainWindow::about(Ui& ui, Rect area) {
          tr(L"Controllo remoto personale, gratuito, senza account, pubblicità o limiti. Connessioni cifrate end-to-end.",
             L"Free personal remote control with no accounts, ads or limits. End-to-end encrypted connections."),
          kTextSoft);
+    divider(ui, area);
+    updates(ui, area);
     divider(ui, area);
     section(ui, area, tr(L"Scorciatoie", L"Shortcuts"));
     note(ui, area, tr(L"Ctrl+Alt+F12  —  interrompe le sessioni in entrata", L"Ctrl+Alt+F12  —  stops incoming sessions"),

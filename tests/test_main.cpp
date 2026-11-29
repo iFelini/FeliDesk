@@ -43,6 +43,7 @@
 #include "ui/panels.h"
 #include "ui/remote_policy.h"
 #include "ui/window.h"
+#include "update/updater.h"
 
 using namespace fd;
 
@@ -1290,7 +1291,8 @@ void testRemotePolicy() {
           "net.mode#1", "setup.host", "setup.use", "general.autostart", "general.tray", "general.folder",
           "general.name", "about.logs", "req.accept", "req.reject", "req.control", "req.trust", "ind.p.control",
           "ind.p.files", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
-          "popup.keyboard", "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
+          "update.signin", "update.install", "update.banner", "update.signout", "popup.keyboard",
+          "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
           "attach.3.open", "sec.share.choose", "sec.default.shared", "req.shared", "ind.p.shared", "something.new"})
         CHECK(!ui::remoteMayUse(id));
 }
@@ -1939,6 +1941,190 @@ void testKeyboard() {
     CHECK(n == 1 && out[0] != 0);
 }
 
+// ---------------------------------------------------------------- updates
+
+// A stand-in for GitHub: nothing leaves this computer.
+struct FakeGitHub {
+    std::mutex mutex;
+    std::string version = "9.0.0", content = "pretend setup 9.0.0", signature;
+    std::string assetPrefix = "https://api.github.com/repos/owner/app/releases/assets/";
+    int pending = 2;           // polls answered "authorization_pending"
+    std::string valid = "t1";  // access token accepted by the API
+    bool refreshWorks = true;
+    std::vector<std::string> seen;
+
+    update::HttpResponse operator()(const update::HttpRequest& r) {
+        std::lock_guard lock(mutex);
+        seen.push_back(r.url);
+        std::string auth;
+        for (const auto& [name, value] : r.headers)
+            if (name == "Authorization") auth = value;
+        if (r.url == "https://github.com/login/device/code")
+            return {200, R"({"device_code":"dc","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","interval":1,"expires_in":600})", ""};
+        if (r.url == "https://github.com/login/oauth/access_token") {
+            if (r.body.find("grant_type=refresh_token") != std::string::npos) {
+                if (!refreshWorks) return {200, R"({"error":"bad_refresh_token"})", ""};
+                valid = "t2";
+                return {200, R"({"access_token":"t2","refresh_token":"r2","expires_in":28800})", ""};
+            }
+            if (pending-- > 0) return {200, R"({"error":"authorization_pending"})", ""};
+            return {200, R"({"access_token":"t1","refresh_token":"r1","expires_in":28800})", ""};
+        }
+        if (auth != "Bearer " + valid) return {401, "{}", ""};
+        if (r.url == "https://api.github.com/repos/owner/app/releases/latest") {
+            const std::string name = "FeliDesk-Setup-" + version + ".exe";
+            const Json release = {{"tag_name", "v" + version},
+                                  {"assets", Json::array({{{"name", name}, {"url", assetPrefix + "1"}},
+                                                          {{"name", name + ".sig"}, {"url", assetPrefix + "2"}}})}};
+            return {200, release.dump(), ""};
+        }
+        if (r.url == assetPrefix + "2") return {200, signature + "\n", ""};
+        if (r.url == assetPrefix + "1") {
+            DWORD n = 0;
+            if (r.file) WriteFile(r.file, content.data(), static_cast<DWORD>(content.size()), &n, nullptr);
+            return {200, "", ""};
+        }
+        return {404, "{}", ""};
+    }
+};
+
+void testUpdates() {
+    using update::State;
+    CHECK(*update::compareVersions("1.5.0", "1.4.9") > 0 && *update::compareVersions("1.10.0", "1.9.9") > 0);
+    CHECK(*update::compareVersions("1.4.0", "1.4") == 0 && *update::compareVersions("1.4.0", "1.4.1") < 0);
+    for (const char* bad : {"", "1.", ".1", "1..2", "1.a", "v1.0", "1.0-beta", "1.2.3.4.5"})
+        CHECK(!update::compareVersions(bad, "1.0.0"));
+    CHECK(update::httpsHost("https://GitHub.com/x") == "github.com");
+    CHECK(update::httpsHost("http://github.com/x").empty() && update::httpsHost("https://a@evil.example/").empty());
+    // redirects: the authorisation never reaches another server, nor plain http
+    std::vector<std::pair<std::string, bool>> hops;
+    auto redirecting = [&](const update::HttpRequest& r) -> update::HttpResponse {
+        bool auth = false;
+        for (const auto& h : r.headers) auth = auth || h.first == "Authorization";
+        hops.push_back({r.url, auth});
+        if (r.url == "https://api.example/a") return {302, "", "https://api.example/b"};
+        if (r.url == "https://api.example/b") return {302, "", "https://files.example/c"};
+        if (r.url == "https://api.example/plain") return {302, "", "http://api.example/b"};
+        return {200, "done", ""};
+    };
+    update::HttpRequest ask;
+    ask.url = "https://api.example/a";
+    ask.headers = {{"Authorization", "Bearer secret"}};
+    CHECK(update::httpsFollow(ask, redirecting).body == "done");
+    CHECK(hops.size() == 3 && hops[0].second && hops[1].second && !hops[2].second);
+    ask.url = "https://api.example/plain";
+    CHECK(update::httpsFollow(ask, redirecting).status == 0);
+
+    const auto key = crypto::Identity::generate();
+    auto github = std::make_shared<FakeGitHub>();
+    auto signFor = [&](const std::string& version, const std::string& content) {
+        const auto digest = crypto::sha256(content.data(), content.size());
+        return base64Encode(key->sign(update::signedMessage(version, hexEncode(digest.data(), digest.size()))));
+    };
+    github->signature = signFor(github->version, github->content);
+    const fs::path dir = tempRoot() / L"update";
+    fs::create_directories(dir);
+    std::atomic<int> launched{0};
+    std::string installed;
+    auto options = [&] {
+        update::Options o;
+        o.dataDirectory = dir;
+        o.currentVersion = "1.5.0";
+        o.repository = "owner/app";
+        o.clientId = "Iv-test";
+        o.publicKey = key->publicKey();
+        o.transport = [github](const update::HttpRequest& r) { return (*github)(r); };
+        o.launch = [&](const fs::path& setup) {
+            const auto raw = readFile(setup);
+            installed = raw ? std::string(raw->begin(), raw->end()) : std::string();
+            ++launched;
+            return true;
+        };
+        o.pollUnitMs = 20;
+        return o;
+    };
+    auto in = [](update::Updater& u, State s) { return waitFor([&] { return u.snapshot().state == s; }, 5000); };
+    {
+        update::Options off = options();
+        off.clientId.clear();
+        CHECK(update::Updater(off, {}).snapshot().state == State::Unavailable);
+        off = options();
+        off.enabled = false;
+        CHECK(update::Updater(off, {}).snapshot().state == State::Unavailable);
+    }
+    {
+        update::Updater u(options(), {});
+        CHECK(u.snapshot().state == State::SignedOut);
+        std::string code;
+        u.signIn();
+        CHECK(waitFor([&] {
+            const auto s = u.snapshot();
+            if (s.state == State::SigningIn) code = s.userCode;
+            return s.state == State::Available;
+        }, 8000));
+        CHECK(code == "ABCD-1234" && u.snapshot().latest == "9.0.0");
+        CHECK(launched == 0);  // nothing is installed on its own
+        u.install();
+        CHECK(in(u, State::Installing));
+        CHECK(launched == 1 && installed == github->content);
+    }
+    const auto stored = readFile(dir / L"github.bin");
+    CHECK(stored && std::string(stored->begin(), stored->end()).find("t1") == std::string::npos);
+    auto refusedInstall = [&](const char* what) {
+        update::Updater u(options(), {});
+        u.check();
+        CHECK(in(u, State::Available));
+        u.install();
+        CHECK(waitFor([&] { return u.snapshot().error == "signature"; }, 5000));
+        CHECK(launched == 1);
+        std::error_code ec;
+        CHECK(fs::is_empty(dir / L"updates", ec));
+        std::printf("    %s: refused\n", what);
+    };
+    github->content = "something else";  // altered file, old signature
+    refusedInstall("altered setup");
+    github->signature = signFor("1.0.0", github->content);  // an old release passed off as new
+    refusedInstall("signature of another version");
+    const auto other = crypto::Identity::generate();
+    const auto digest = crypto::sha256(github->content.data(), github->content.size());
+    github->signature =
+        base64Encode(other->sign(update::signedMessage("9.0.0", hexEncode(digest.data(), digest.size()))));
+    refusedInstall("signature of another key");
+    auto settles = [&](State expected, const std::string& error) {
+        update::Updater u(options(), {});
+        const size_t before = [&] { std::lock_guard l(github->mutex); return github->seen.size(); }();
+        u.check();
+        CHECK(waitFor([&] {
+            std::lock_guard l(github->mutex);
+            return github->seen.size() > before;
+        }, 5000));
+        Sleep(300);
+        CHECK(u.snapshot().state == expected && u.snapshot().error == error);
+    };
+    github->version = "1.4.0";  // older
+    settles(State::UpToDate, "");
+    github->version = "9.0.0";
+    const std::string prefix = github->assetPrefix;
+    github->assetPrefix = "https://evil.example/assets/";  // files outside the repository
+    settles(State::UpToDate, "");
+    github->assetPrefix = prefix;
+    github->valid = "expired";  // 401, then the refresh token renews the access
+    settles(State::Available, "");
+    github->valid = "expired again";
+    github->refreshWorks = false;
+    settles(State::SignedOut, "expired");
+    CHECK(!fs::exists(dir / L"github.bin"));
+
+    if (gStun) {  // one real, anonymous HTTPS request (the repository is private: not found)
+        update::HttpRequest real;
+        real.url = "https://api.github.com/repos/iFelini/FeliDesk/releases/latest";
+        real.headers = {{"Accept", "application/vnd.github+json"}};
+        const auto answer = update::httpsFollow(real, update::httpsExchange);
+        std::printf("    real HTTPS request to GitHub: status %d\n", answer.status);
+        CHECK(answer.status == 404 || answer.status == 200 || answer.status == 403);
+    }
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -2030,6 +2216,7 @@ int wmain(int argc, wchar_t** argv) {
         {"config", testConfig},
         {"input-mapping", testInputMapping},
         {"keyboard", testKeyboard},
+        {"updates", testUpdates},
         {"png", testImage},
         {"video-codec", testCodec},
         {"audio", testAudio},

@@ -1,6 +1,28 @@
-# FeliDesk 1.4.0 – rapporto dei test
+# FeliDesk 1.5.0 – rapporto dei test
 
-Data: 29 novembre 2026, un solo computer. **La 1.4.0 non è ancora stata provata tra due PC.**
+Data: 29 novembre 2026, un solo computer. **La 1.5.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Tasto **Aggiorna**: le nuove versioni arrivano dalle release della repository privata, con accesso
+  GitHub e setup firmato (vedi [AGGIORNAMENTI.md](AGGIORNAMENTI.md)).
+
+## Esito: 22 test eseguiti, 873 controlli, 0 errori
+Saltati **input-live** e **remote-window** (muovono il mouse), **chat-view**, STUN pubblico e le
+prestazioni. `updates` usa un GitHub simulato: accesso con codice, rinnovo e scadenza del token,
+rinvii senza autorizzazione verso altri server, rifiuto di setup alterati, firmati con un'altra
+chiave o di un'altra versione. Eseguito anche con `--stun`, che aggiunge una richiesta HTTPS reale e
+anonima a GitHub (46 controlli). GitHub ha accettato il Client ID per una richiesta di codice.
+
+**Non verificati:** l'accesso con un account GitHub reale dal programma, lo scaricamento da una
+release reale, l'installazione e il riavvio avviati dal tasto **Aggiorna**, la sezione
+Aggiornamenti vista a schermo. Il primo aggiornamento reale sarà possibile con la versione successiva
+alla 1.5.0.
+
+---
+
+# Rapporto della versione 1.4.0
+
+Data: 29 novembre 2026, un solo computer.
 
 ## Novità
 - Una cartella dedicata a ogni sessione; la scheda **Cartella condivisa** mostra solo quella.

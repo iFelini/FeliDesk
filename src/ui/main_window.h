@@ -22,6 +22,10 @@ protected:
 
 private:
     void chooseSharedFolder(Ui& ui);
+    void updateBanner(Ui& ui, const Rect& r);
+    void updates(Ui& ui, Rect& area);  // the block in the About page
+    void requestUpdate();
+    uint64_t updateConfirmUntil_ = 0;  // an update during a session needs a second click
     void titleBar(Ui& ui, const Rect& bar);
     void home(Ui& ui, Rect area);
     void setupBanner(Ui& ui, const Rect& r);

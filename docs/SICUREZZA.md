@@ -67,6 +67,16 @@
   nessuna sovrascrittura, verifica SHA-256, contrassegno "proveniente da Internet".
 - I contenuti degli appunti che i gestori di password marcano come privati non vengono inviati.
 
+## Aggiornamenti
+- Solo la copia installata li usa, e solo dopo l'accesso con GitHub fatto dal proprietario; chi
+  controlla il PC da remoto non può usare i comandi di aggiornamento.
+- L'accesso usa un'app GitHub con il solo permesso di lettura della repository. Il token è conservato
+  cifrato con l'account Windows (DPAPI) e non viene inviato a server diversi da GitHub.
+- Il setup viene avviato solo se ha una firma ECDSA P-256 valida, fatta dalla chiave di chi pubblica,
+  su versione e contenuto: un file alterato, firmato con un'altra chiave o di un'altra versione viene
+  rifiutato. Le versioni più vecchie o uguali non vengono proposte.
+- Chi possiede la chiave di firma può far installare qualsiasi programma a chi preme **Aggiorna**.
+
 ## Limiti da conoscere
 - **Chi ha il permesso di controllo ha, di fatto, i tuoi poteri sul PC** (può avviare programmi e
   modificare file con il tuo account, compresi i file di configurazione di FeliDesk). Concedilo solo a

@@ -13,10 +13,22 @@
 #include "ui/session_window.h"
 #include "ui/strings.h"
 #include "ui/toast.h"
+#include "update_config.h"
+#include "version.h"
 
 namespace fd::ui {
 
 namespace {
+// Only the installed copy updates itself: the setup would not replace a portable one.
+bool installedCopy() {
+    wchar_t folder[1024];
+    DWORD size = sizeof folder;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FeliDesk",
+                     L"InstallLocation", RRF_RT_REG_SZ, nullptr, folder, &size) != ERROR_SUCCESS)
+        return false;
+    std::error_code ec;
+    return fd::fs::equivalent(folder, fd::exePath().parent_path(), ec);
+}
 constexpr UINT kSync = WM_APP + 1;
 constexpr UINT kTray = WM_APP + 2;
 constexpr UINT kShow = WM_APP + 3;
@@ -112,6 +124,30 @@ int App::run(const AppOptions& options) {
         FD_WARN("panic hotkey Ctrl+Alt+F12 is already taken by another program");
     SetTimer(hidden_, kClockTimer, 500, nullptr);
 
+    {
+        update::Options u;
+        u.dataDirectory = options_.dataDirectory;
+        u.currentVersion = FD_VERSION_STRING;
+        u.repository = FD_UPDATE_REPOSITORY;
+        u.clientId = FD_UPDATE_CLIENT_ID;
+        if (auto key = base64Decode(FD_UPDATE_PUBLIC_KEY)) u.publicKey = *key;
+        u.enabled = installedCopy();
+        // the setup closes this program, replaces it and starts it again
+        u.launch = [](const fs::path& setup) {
+            std::wstring command = L"\"" + setup.native() + L"\" /S /launch";
+            STARTUPINFOW startup{sizeof startup};
+            PROCESS_INFORMATION process{};
+            if (!CreateProcessW(setup.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup,
+                                &process))
+                return false;
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            return true;
+        };
+        updater_ = std::make_unique<update::Updater>(std::move(u),
+                                                     [] { get().post([] { get().updateChanged(); }); });
+    }
+
     main_ = std::make_unique<MainWindow>();
     main_->open();
     engine_->setListener([this] {
@@ -134,6 +170,7 @@ int App::run(const AppOptions& options) {
     tray.uID = 1;
     Shell_NotifyIconW(NIM_DELETE, &tray);
     engine_->setListener(nullptr);
+    updater_.reset();
     for (auto& [_, w] : sessions_) w->detach();
     sessions_.clear();
     request_.reset();
@@ -208,6 +245,21 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
             return 0;
     }
     return DefWindowProcW(hidden_, m, w, l);
+}
+
+void App::updateChanged() {
+    if (quitting_ || !updater_) return;
+    const update::Snapshot s = updater_->snapshot();
+    if (s.state == update::State::Available && s.latest != announced_) {
+        announced_ = s.latest;
+        notify(L"FeliDesk", tr(L"È disponibile la versione ", L"Version available: ") + widen(s.latest));
+    }
+    if (main_) main_->invalidate();
+}
+
+void App::openGitHub(const std::string& url) {
+    if (url.rfind("https://github.com/", 0) == 0)
+        ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void App::post(std::function<void()> action) {

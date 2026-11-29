@@ -1,6 +1,6 @@
 // FeliDesk setup: per-user installer and uninstaller (no administrator rights needed).
 //   FeliDeskSetup.exe                  interactive installation
-//   FeliDeskSetup.exe /S [/D=folder]   silent installation
+//   FeliDeskSetup.exe /S [/D=folder]   silent installation; /launch starts FeliDesk after it
 //   uninstall.exe /uninstall [/S]      removal (settings and identity are kept unless asked)
 #include <windows.h>
 
@@ -394,7 +394,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
-    bool silent = false, removing = false;
+    bool silent = false, removing = false, start = false;
     fs::path folder;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -402,6 +402,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::wstring a = argv[i];
         if (_wcsicmp(a.c_str(), L"/S") == 0)
             silent = true;
+        else if (_wcsicmp(a.c_str(), L"/launch") == 0)
+            start = true;
         else if (_wcsicmp(a.c_str(), L"/uninstall") == 0)
             removing = true;
         else if (a.rfind(L"/D=", 0) == 0)
@@ -429,6 +431,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             result = 1;
         }
         if (removing) removeSelfLater(folder);
+        // an update started by the program: it comes back also if the installation failed
+        if (start && !removing) launch(folder);
     } else {
         bool removed = false;
         {

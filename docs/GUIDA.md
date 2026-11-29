@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.4.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.4.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.5.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.5.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -23,7 +23,9 @@ scegli *Ulteriori informazioni › Esegui comunque*.
 Se Windows chiede di consentire FeliDesk nel **firewall**, consenti le reti private (e le reti
 pubbliche solo se ospiti il server e vuoi collegamenti da Internet).
 
-Conviene che entrambi installiate la stessa versione. Per aggiornare basta avviare il nuovo setup:
+Conviene che entrambi installiate la stessa versione. La versione installata può aggiornarsi con il
+tasto **Aggiorna**, dopo aver fatto l'accesso con GitHub in *Impostazioni › Informazioni* (vedi
+[AGGIORNAMENTI.md](AGGIORNAMENTI.md)). Si può anche avviare a mano il nuovo setup. In entrambi i casi
 identità, ID, impostazioni e server restano.
 
 ## 2. Primo collegamento: il server di rendezvous

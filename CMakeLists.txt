@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.4.0 LANGUAGES C CXX RC)
+project(FeliDesk VERSION 1.5.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "FeliDesk targets Windows x64 and is built with MSVC.")
@@ -61,14 +61,30 @@ endfunction()
 
 configure_file(${CMAKE_SOURCE_DIR}/cmake/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
 
+# update settings: each file holds one public value
+foreach(pair "FD_UPDATE_CLIENT_ID;update-client-id.txt" "FD_UPDATE_PUBLIC_KEY;update-key.pub")
+  list(GET pair 0 name)
+  list(GET pair 1 file)
+  set(${name} "")
+  if(EXISTS ${CMAKE_SOURCE_DIR}/resources/${file})
+    file(READ ${CMAKE_SOURCE_DIR}/resources/${file} ${name})
+    string(STRIP "${${name}}" ${name})
+    if(NOT "${${name}}" MATCHES "^[A-Za-z0-9+/=._-]*$")
+      message(FATAL_ERROR "resources/${file} holds unexpected characters")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/resources/${file})
+  endif()
+endforeach()
+configure_file(${CMAKE_SOURCE_DIR}/cmake/update_config.h.in ${CMAKE_BINARY_DIR}/generated/update_config.h @ONLY)
+
 file(GLOB FD_CORE_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/crypto/*.cpp src/net/*.cpp src/session/*.cpp src/video/*.cpp
-  src/audio/*.cpp src/input/*.cpp src/files/*.cpp)
+  src/audio/*.cpp src/input/*.cpp src/files/*.cpp src/update/*.cpp)
 add_library(fd_core STATIC ${FD_CORE_SOURCES})
 fd_target(fd_core)
 target_link_libraries(fd_core PUBLIC LibDataChannel::LibDataChannelStatic LibJuice::LibJuiceStatic opus mbedtls
   d3d11 dxgi dxguid mf mfplat mfuuid wmcodecdspuuid strmiids ole32 oleaut32 propsys avrt winmm
-  bcrypt crypt32 ws2_32 iphlpapi shell32 shlwapi user32 gdi32 advapi32 windowscodecs)
+  bcrypt crypt32 ws2_32 iphlpapi shell32 shlwapi user32 gdi32 advapi32 windowscodecs winhttp)
 
 file(GLOB FD_UI_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp)
 add_library(fd_ui STATIC ${FD_UI_SOURCES})
@@ -94,6 +110,11 @@ target_link_libraries(felidesk_tests PRIVATE fd_ui)
 # the interface code needs version 6 of the common controls, like the application manifest
 target_link_options(felidesk_tests PRIVATE
   "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
+
+# signs update releases (publisher only)
+add_executable(felidesk_sign tools/sign.cpp)
+fd_target(felidesk_sign)
+target_link_libraries(felidesk_sign PRIVATE fd_core)
 
 # latency and frame rate benchmark (shows a probe window while it runs)
 add_executable(felidesk_bench tests/bench.cpp)

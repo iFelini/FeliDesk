@@ -7,6 +7,7 @@
 #include <mutex>
 
 #include "session/engine.h"
+#include "update/updater.h"
 
 namespace fd::ui {
 
@@ -28,6 +29,8 @@ public:
     int run(const AppOptions& options);
 
     Engine& engine() { return *engine_; }
+    update::Updater& updater() { return *updater_; }
+    static void openGitHub(const std::string& url);  // https://github.com addresses only
     const AppOptions& options() const { return options_; }
     void showMain();
     // Starts (or focuses) a session window. Returns an error code on failure.
@@ -56,6 +59,9 @@ private:
 
     AppOptions options_;
     std::unique_ptr<Engine> engine_;
+    std::unique_ptr<update::Updater> updater_;
+    std::string announced_;  // newer version already notified
+    void updateChanged();
     HWND hidden_ = nullptr;
     std::unique_ptr<MainWindow> main_;
     std::map<ViewerSession*, std::unique_ptr<SessionWindow>> sessions_;
