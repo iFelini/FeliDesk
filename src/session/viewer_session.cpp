@@ -54,7 +54,6 @@ ViewerSnapshot ViewerSession::snapshot() const {
     s.monitors = monitors_;
     s.preferences = preferences_;
     s.activeSinceMs = activeSince_;
-    s.powerRefused = powerRefused_;
     return s;
 }
 
@@ -310,13 +309,6 @@ void ViewerSession::onControl(const Json& m) {
             granted_ = Permissions::fromJson(m.value("perms", Json::object()));
         }
         applyLocalServices();
-        services_.changed();
-    } else if (type == "blocked") {
-        if (m.value("what", "") != "power") return;
-        {
-            std::lock_guard lock(mutex_);
-            ++powerRefused_;
-        }
         services_.changed();
     } else if (type == "video_error") {
         {

@@ -1,4 +1,62 @@
-# FeliDesk 1.0.0 – rapporto dei test
+# FeliDesk 1.1.0 – rapporto dei test
+
+Data: 29 novembre 2026. Prove automatiche eseguite **su un solo computer**. Il collegamento tra i due
+PC dell'utente è stato confermato funzionante dall'utente con la versione 1.0.0, non ancora con la 1.1.0.
+
+## Novità della 1.1.0
+
+- 120 e 144 fps; ritmo di cattura rivisto; corretta un'attesa inutile nel ricevitore video.
+- Movimenti del mouse su un canale separato, senza ritrasmissioni (usato solo se anche l'altro
+  PC ha la 1.1.0).
+- FeliDesk utilizzabile da remoto, con sicurezza, rete e autorizzazioni riservate al proprietario.
+- Sfondo delle finestre senza bande di colore.
+- Il blocco di spegnimento, riavvio e sospensione era stato sviluppato ed è stato **rimosso su
+  richiesta**: non fa parte di questa versione.
+
+## Esito della versione finale
+
+19 test eseguiti, 708 controlli, 0 errori: crittografia, protocolli, configurazione, codifica video (NVENC,
+AMF, software), audio, percorso GDI + software, STUN, sessioni complete (approvazione, codice,
+file, chat, accesso non presidiato, ciclo del controllo remoto), relay, sfondo, regole per
+l'operatore remoto.
+
+| Controllo | Esito |
+|---|---|
+| Sfondo 1920 × 1080: salto massimo tra pixel vicini / tra blocchi di 16 pixel | 2 livelli / 0,92 |
+| Calcolo dello sfondo 1920 × 1080 | 8,8 ms (solo quando la finestra cambia dimensione) |
+| Video in sessione, 2560 × 1440 | 60,0 fps |
+
+Non eseguiti sulla versione finale:
+- **appunti**: saltato, perché conteneva dati non testuali da non sovrascrivere;
+- **input-live** e **remote-window** (muovono il mouse): superati il giorno stesso su una build
+  precedente alla rimozione del blocco, 18 controlli;
+- **compatibilità tra 1.0.0 e 1.1.0**: prevista dal protocollo, non provata.
+
+## Prestazioni prima e dopo (loopback, 2560 × 1440 salvo diversa indicazione)
+
+Misurate con `felidesk_bench`: una finestra disegna un numero a ogni fotogramma del monitor (199 Hz),
+chi guarda lo rilegge dall'immagine decodificata. "Tasto → immagine" va dall'invio di un tasto
+all'arrivo dell'immagine che ne mostra l'effetto. Valori mediani (95° percentile), una prova da
+15 secondi per riga, build con le sole modifiche alle prestazioni.
+
+| Richiesta | Versione | Immagini distinte/s | Disegno → decodificato | Tasto → immagine | Banda |
+|---|---|---|---|---|---|
+| 120 fps | 1.0.0 | 60,0 | 17,1 ms (22,8) | 26,7 ms (33,9) | 13,4 Mbit/s |
+| 120 fps | 1.1.0 | 119,9 | 16,8 ms (20,1) | 20,5 ms (25,9) | 21,1 Mbit/s |
+| 144 fps | 1.1.0 | 143,5 | 17,1 ms (21,1) | 20,9 ms (25,4) | 25,2 Mbit/s |
+| 120 fps, 1080p | 1.0.0 | 59,8 | 15,8 ms (24,6) | 23,4 ms (33,1) | 7,8 Mbit/s |
+| 120 fps, 1080p | 1.1.0 | 110,8 | 15,1 ms (17,2) | 20,0 ms (24,9) | 11,8 Mbit/s |
+| 144 fps, 1080p | 1.1.0 | 142,5 | 15,2 ms (18,5) | 19,6 ms (24,0) | 14,8 Mbit/s |
+
+**A 60 fps non è emerso alcun miglioramento misurabile**: la 1.0.0 li raggiungeva già, e in prove
+ripetute le due versioni variano allo stesso modo (disegno → decodificato tra 9 e 21 ms secondo la
+fase tra sorgente e monitor). Il tempo dall'invio di un tasto alla sua applicazione era e resta di
+circa 0,2 ms in locale. I numeri non includono la rete né la visualizzazione sul monitor di chi
+guarda.
+
+---
+
+# Rapporto della versione 1.0.0
 
 Data: 29 novembre 2026. Tutte le prove sono state eseguite **su un solo computer**.
 

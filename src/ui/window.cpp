@@ -183,14 +183,7 @@ void Window::renderFrame() {
     for (auto& a : actions) a();  // `this` may be gone after this loop
 }
 
-void Window::background(Canvas& c) {
-    const float w = c.width(), h = c.height();
-    c.gradient({0, 0, w, h},
-               {{0.0f, Color(theme::kWarm)}, {0.45f, Color(theme::kWarmDeep)}, {1.0f, Color(theme::kNight)}}, w * 0.25f,
-               0, w * 0.75f, h);
-    c.glow(w * 0.08f, h * 0.02f, w * 0.55f, h * 0.55f, Color(0x7A4A3A, 0.28f));
-    c.glow(w * 0.95f, h * 1.02f, w * 0.60f, h * 0.65f, Color(0x1D3A78, 0.38f));
-}
+void Window::background(Canvas& c) { c.backdrop(); }
 
 float Window::windowButtons(Ui& ui, const Rect& bar, bool minimize, bool maximize) {
     float x = bar.right() - 14;

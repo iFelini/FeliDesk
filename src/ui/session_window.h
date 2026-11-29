@@ -66,7 +66,6 @@ private:
     uint64_t cursorSerial_ = 0;
     uint64_t seenShape_ = 0;  // last pointer state that required a redraw
     bool seenVisible_ = false;
-    unsigned seenRefused_ = 0;
     HHOOK hook_ = nullptr;
     std::set<DWORD> heldKeys_;
     std::wstring toast_;

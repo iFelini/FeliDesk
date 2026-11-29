@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "core/log.h"
+#include "ui/backdrop.h"
 
 namespace fd::ui {
 
@@ -94,6 +95,7 @@ void Canvas::reset() {
     dc_.Reset();
     swap_.Reset();
     geometries_.clear();
+    backdrop_.Reset();
 }
 
 ID3D11Texture2D* Canvas::prepare() {
@@ -255,6 +257,24 @@ void Canvas::glow(float cx, float cy, float rx, float ry, const Color& color) {
         FAILED(dc_->CreateRadialGradientBrush({{cx, cy}, {0, 0}, rx, ry}, collection.Get(), &b)))
         return;
     dc_->FillEllipse({{cx, cy}, rx, ry}, b.Get());
+}
+
+void Canvas::backdrop() {
+    if (!backdrop_ || backdropW_ != pixelW_ || backdropH_ != pixelH_) {
+        backdrop_.Reset();
+        const auto pixels = paintBackdrop(static_cast<int>(pixelW_), static_cast<int>(pixelH_));
+        if (pixels.empty() ||
+            FAILED(dc_->CreateBitmap(D2D1::SizeU(pixelW_, pixelH_), pixels.data(), pixelW_ * 4,
+                                     D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                                              D2D1_ALPHA_MODE_IGNORE)),
+                                     &backdrop_)))
+            return clear(Color(theme::kWarmDeep));
+        backdropW_ = pixelW_;
+        backdropH_ = pixelH_;
+    }
+    // one bitmap pixel on one screen pixel, or the grain would be smoothed away
+    dc_->DrawBitmap(backdrop_.Get(), D2D1::RectF(0, 0, width(), height()), 1.0f,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
 }
 
 void Canvas::stripes(const Rect& r, float radius, const Color& color) {

@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.0.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.0.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.1.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.1.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -23,7 +23,8 @@ scegli *Ulteriori informazioni › Esegui comunque*.
 Se Windows chiede di consentire FeliDesk nel **firewall**, consenti le reti private (e le reti
 pubbliche solo se ospiti il server e vuoi collegamenti da Internet).
 
-Entrambi dovete installare la stessa versione.
+Conviene che entrambi installiate la stessa versione. Per aggiornare basta avviare il nuovo setup:
+identità, ID, impostazioni e server restano.
 
 ## 2. Primo collegamento: il server di rendezvous
 
@@ -89,8 +90,15 @@ In alto compare sempre l'**indicatore rosso**, con:
 - **Permessi** (modificabili subito), **Chat**, **File**, **Disconnetti**;
 - scorciatoia di emergenza **Ctrl+Alt+F12**: interrompe immediatamente la sessione.
 
-Il controllo remoto non può usare le finestre di FeliDesk: non può accettare richieste, cambiare
-permessi o impostazioni di sicurezza.
+Chi controlla da remoto **può usare FeliDesk** sul PC controllato per le cose innocue: spostarsi tra
+le pagine, chattare, inviare file (se ha il permesso), cambiare le preferenze video e la lingua,
+disconnettersi. Restano riservate a chi è davanti al PC (compare un avviso): accettare richieste,
+permessi, impostazioni di sicurezza, di rete e generali, la pagina **Rete** (contiene la chiave del
+server), nuovi collegamenti verso altri computer, dispositivi autorizzati, accettare file offerti e
+chiudere il programma.
+
+**Spegnimento:** chi ha il permesso di controllo può spegnere, riavviare o sospendere il PC
+controllato, come chi vi è seduto davanti. FeliDesk non lo impedisce.
 
 ## 4. Barra della sessione
 
@@ -98,7 +106,7 @@ permessi o impostazioni di sicurezza.
 |---|---|
 | Monitor (se più di uno) | Sceglie lo schermo remoto |
 | Freccia / occhio | Controllo completo o sola visualizzazione |
-| Cursori | Qualità (Auto, Fluida, Nitida, Risparmio), risoluzione, 30/60 fps, H.265 se disponibile |
+| Cursori | Qualità (Auto, Fluida, Nitida, Risparmio), risoluzione, 30/60/120/144 fps, H.265 se disponibile |
 | Altoparlante | Audio remoto |
 | Appunti | Appunti condivisi (testo e immagini) |
 | Chat | Messaggi |
@@ -109,6 +117,12 @@ permessi o impostazioni di sicurezza.
 | Cornice | Schermo intero (anche **Ctrl+Alt+Invio**) |
 | Freccia su | Nasconde la barra |
 | Pulsante rosso | Disconnette |
+
+**120 e 144 fps** servono una scheda video con codificatore hardware, un monitor sul PC controllato
+con frequenza almeno pari, e più banda: in prova, a 1440p, circa 21 Mbit/s in invio a 120 fps e
+25 Mbit/s a 144 fps (contro 13 a 60). Con una linea più lenta usa 60 fps o una risoluzione minore;
+in qualità *Auto* FeliDesk torna da solo a 60 fps se la banda non basta. Entrambi dovete avere la
+versione 1.1.0.
 
 Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati al remoto.
 **Ctrl+Alt+Canc** non può essere inviato.

@@ -110,8 +110,6 @@ int App::run(const AppOptions& options) {
     if (!RegisterHotKey(hidden_, kPanicHotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F12))
         FD_WARN("panic hotkey Ctrl+Alt+F12 is already taken by another program");
     SetTimer(hidden_, kClockTimer, 500, nullptr);
-    // be asked before most programs when Windows wants to end the session
-    SetProcessShutdownParameters(0x3FF, 0);
 
     main_ = std::make_unique<MainWindow>();
     main_->open();
@@ -200,29 +198,15 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
             refreshTrayIcon();
             break;
         case WM_QUERYENDSESSION:
-            return mayEndSession(hidden_, l);
+            return TRUE;
         case WM_ENDSESSION:
-            if (w)
-                engine_->shutdown();
-            else
-                ShutdownBlockReasonDestroy(hidden_);
+            if (w) engine_->shutdown();
             return 0;
         case WM_CLOSE:
             quit();  // used by the installer to close a running copy
             return 0;
     }
     return DefWindowProcW(hidden_, m, w, l);
-}
-
-bool App::mayEndSession(HWND window, LPARAM reason) {
-    if ((reason & (ENDSESSION_LOGOFF | ENDSESSION_CLOSEAPP)) || !input::latestActionInjected()) return true;
-    ShutdownBlockReasonCreate(window, tr(L"Spegnimento richiesto dal computer remoto: annulla.",
-                                         L"Shutdown requested by the remote computer: cancel."));
-    AbortSystemShutdownW(nullptr);
-    FD_WARN("a shutdown request made during remote control was refused");
-    notify(L"FeliDesk", tr(L"FeliDesk ha rifiutato uno spegnimento richiesto da remoto.",
-                           L"FeliDesk refused a shutdown requested from remote."));
-    return false;
 }
 
 void App::post(std::function<void()> action) {
@@ -254,18 +238,10 @@ void App::sync() {
     if (host && state == HostState::Active) {
         if (!indicator_ || indicator_->session() != host) {
             if (indicator_) closing_.push_back(std::move(indicator_));
-            seenRefused_ = 0;
             indicator_ = std::make_unique<IndicatorWindow>(host);
             indicator_->open();
         }
         indicator_->refresh();
-        const unsigned refused = host->snapshot().powerRefused;
-        if (refused > seenRefused_ && steadyMs() - refusedNoticeAt_ > 30000) {
-            refusedNoticeAt_ = steadyMs();
-            notify(L"FeliDesk", tr(L"Bloccato un comando di spegnimento, riavvio o sospensione dal computer remoto.",
-                                   L"A shut down, restart or sleep command from the remote computer was blocked."));
-        }
-        seenRefused_ = refused;
     } else if (indicator_) {
         closing_.push_back(std::move(indicator_));
         closing_.back()->hide();

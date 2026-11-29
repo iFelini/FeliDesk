@@ -36,7 +36,6 @@ HostSnapshot HostSession::snapshot() const {
     s.approvalDeadlineMs = state_ == HostState::AwaitingApproval ? stateSince_ + kApprovalSeconds * 1000 : 0;
     s.interrupted = state_ == HostState::Active && (!p || !p->isOpen());
     if (video_) s.video = video_->stats();
-    s.powerRefused = powerRefused_;
     return s;
 }
 
@@ -317,7 +316,7 @@ void HostSession::accept(const Permissions& permissions) {
         permissions_ = permissions;
         activeSince_ = steadyMs();
     }
-    protectComputer(permissions.control);
+    trackRemoteControl(permissions.control);
     inputAllowed_ = permissions.control;
     filesAllowed_ = permissions.files;
     clipboardAllowed_ = permissions.clipboard;
@@ -416,38 +415,23 @@ void HostSession::releaseInput() {
     injector_.releaseAll();
 }
 
-// Starts or stops what keeps power commands and security settings with the owner.
-void HostSession::protectComputer(bool controlled) {
-    std::unique_ptr<input::RemoteControlScope> oldScope;
-    std::unique_ptr<input::PowerGuard> oldGuard;
+// Marks the time during which the viewer may use mouse and keyboard, so that FeliDesk's
+// own windows keep security settings and permissions for the person at this computer.
+void HostSession::trackRemoteControl(bool controlled) {
+    std::unique_ptr<input::RemoteControlScope> ended;
     {
         std::lock_guard lock(inputGate_);
-        if (controlled && !power_) {
+        if (controlled && !control_)
             control_ = std::make_unique<input::RemoteControlScope>();
-            power_ = std::make_unique<input::PowerGuard>([this] { powerRefused(); });
-        } else if (!controlled) {
-            oldGuard = std::move(power_);
-            oldScope = std::move(control_);
-        }
+        else if (!controlled)
+            ended = std::move(control_);
     }
-    // their threads end here, outside the lock that input delivery takes
-}
-
-// Called from the input and guard threads.
-void HostSession::powerRefused() {
-    ++powerRefused_;
-    std::weak_ptr<SessionBase> weak = weak_from_this();  // safe even while closing
-    services_.executor().post([weak] {
-        auto s = std::static_pointer_cast<HostSession>(weak.lock());
-        if (!s || s->state_ != HostState::Active) return;
-        s->send({{"t", "blocked"}, {"what", "power"}});
-        s->services_.changed();
-    });
+    // its thread ends here, outside the lock that input delivery takes
 }
 
 void HostSession::applyPermissions() {
     const Permissions p = permissions_;
-    protectComputer(p.control);  // before any input is let through
+    trackRemoteControl(p.control);  // before any input is let through
     inputAllowed_ = p.control;
     filesAllowed_ = p.files;
     clipboardAllowed_ = p.clipboard;
@@ -505,13 +489,6 @@ void HostSession::onInput(const uint8_t* data, size_t size, bool motion) {
         motionSeen_ = true;
         motionSequence_ = sequence;
     }
-    const auto type = static_cast<InputType>(e.type);
-    if (type == InputType::MouseButton && (e.flags & kInputHasPosition)) {
-        // go there first: whether the click is allowed depends on what is under the pointer
-        injector_.moveTo(e.x, e.y);
-        e.flags &= ~kInputHasPosition;
-    }
-    if (power_ && !power_->allows(e)) return;
     injector_.apply(e);
 }
 
@@ -546,7 +523,7 @@ void HostSession::end(const std::string& reason, bool revoke) {
     }
     stopVideo();
     releaseInput();
-    protectComputer(false);
+    trackRemoteControl(false);
     stopServices();
     if (auto p = peer()) {
         std::weak_ptr<net::Peer> wp = p;

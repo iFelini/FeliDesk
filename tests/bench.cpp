@@ -27,7 +27,6 @@
 
 #include "core/log.h"
 #include "input/injector.h"
-#include "input/power_guard.h"
 #include "session/engine.h"
 #include "video/d3d.h"
 
@@ -336,8 +335,6 @@ int wmain(int argc, wchar_t** argv) {
     const fs::path root = fs::temp_directory_path() / (L"felidesk-bench-" + std::to_wstring(GetCurrentProcessId()));
     fs::create_directories(root);
     logInit(root / L"bench.log");
-    // the protection runs (so its cost is measured) but never touches programs on this computer
-    input::PowerGuard::configure({[](DWORD) { return false; }, false});
 
     // The host and the viewer can also run in two processes (--serve and --connect on the
     // same folder), which allows a viewer and a host of different versions to be tested.

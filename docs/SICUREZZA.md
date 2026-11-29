@@ -44,7 +44,11 @@
 ## Controllo da parte del proprietario
 - Indicatore sempre in primo piano durante ogni sessione, non chiudibile.
 - **Ctrl+Alt+F12**, pulsante *Disconnetti* e menu dell'icona di notifica interrompono subito.
-- Le finestre di FeliDesk ignorano mouse e tastiera iniettati da una sessione remota.
+- Nelle finestre di FeliDesk chi controlla da remoto può usare solo un elenco ristretto di comandi
+  (navigazione, chat, file entro il permesso, preferenze video, disconnessione); tutto il resto,
+  compreso ciò che verrà aggiunto in futuro, è riservato. Durante il controllo remoto un'azione
+  riservata richiede mouse, tastiera o tocco **fisici**: sono respinti anche l'input iniettato da
+  altri programmi e i messaggi inviati direttamente alle finestre.
 - Nessuna modalità invisibile, nessun servizio di sistema, nessun aggiramento di UAC o blocco schermo.
 
 ## File e appunti
@@ -56,8 +60,12 @@
 - **Chi ha il permesso di controllo ha, di fatto, i tuoi poteri sul PC** (può avviare programmi e
   modificare file con il tuo account, compresi i file di configurazione di FeliDesk). Concedilo solo a
   persone di cui ti fidi.
-- La protezione delle finestre di FeliDesk blocca l'input iniettato da FeliDesk; non può impedire
-  azioni indirette di chi controlla il PC con altri programmi.
+- La protezione delle finestre di FeliDesk non può impedire azioni indirette di chi controlla il PC
+  con altri programmi (per esempio modificare i file di FeliDesk). Gli strumenti locali che simulano
+  mouse o tastiera (tastiera su schermo, rimappatori) sono respinti sui comandi riservati mentre una
+  sessione di controllo è attiva.
+- **Spegnimento, riavvio e sospensione non sono bloccati**: chi ha il permesso di controllo può
+  eseguirli.
 - Un malware già presente nel tuo account può leggere ciò che leggi tu, DPAPI inclusa.
 - Il server di rendezvous vede i metadati (ID, IP, orari).
 - Chi conosce la chiave del server può tentare di inviarti richieste di connessione (limitate in

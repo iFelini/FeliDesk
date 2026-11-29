@@ -83,12 +83,6 @@ void SessionWindow::refresh() {
     const int unread = session_->unreadChat();
     if (unread > seenUnread_ && GetForegroundWindow() != hwnd_) FlashWindow(hwnd_, TRUE);
     seenUnread_ = unread;
-    if (s.powerRefused > seenRefused_) {
-        toast_ = tr(L"Spegnimento, riavvio e sospensione restano al proprietario del computer",
-                    L"Shut down, restart and sleep stay with the owner of that computer");
-        toastUntil_ = steadyMs() + 3500;
-    }
-    seenRefused_ = s.powerRefused;
     invalidate();
 }
 

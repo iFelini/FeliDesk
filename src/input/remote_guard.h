@@ -1,6 +1,6 @@
 // Knows whether somebody is controlling this computer from remote, and whether the latest key
 // or button press came from the person sitting at it or was injected by software. The
-// interface and the power protection use this to keep some actions for the owner.
+// interface uses this to keep security settings and permissions for the owner.
 #pragma once
 #include <windows.h>
 

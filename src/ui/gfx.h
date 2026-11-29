@@ -148,6 +148,7 @@ public:
                   float y2, float radius = 0);
     void glow(float cx, float cy, float rx, float ry, const Color& color);
     void stripes(const Rect& r, float radius, const Color& color);  // diagonal hatching
+    void backdrop();                                                // the window background
     void text(std::wstring_view s, const Rect& r, const TextStyle& style);
     float textWidth(std::wstring_view s, float size, Weight weight = Weight::Regular, float spacing = 0);
     float textHeight(std::wstring_view s, float width, float size, Weight weight = Weight::Regular);
@@ -175,6 +176,8 @@ private:
     ComPtr<ID2D1SolidColorBrush> solid_;
     ComPtr<ID2D1StrokeStyle> round_, dashed_;
     std::map<const char*, ComPtr<ID2D1PathGeometry>> geometries_;
+    ComPtr<ID2D1Bitmap> backdrop_;  // computed once per window size
+    UINT backdropW_ = 0, backdropH_ = 0;
     UINT pixelW_ = 1, pixelH_ = 1;
     float scale_ = 1;
     uint64_t generation_ = 0;
