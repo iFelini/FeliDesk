@@ -12,11 +12,15 @@ inviata a chi guarda) e `owner-views`: il nuovo controllo sul trascinamento dell
 con il rilascio sopra la barra, fallisce con il codice della 1.10.0 e passa con quello nuovo.
 Le viste sono disegnate fuori dallo schermo; le prove video mostrano invece in alto a sinistra la loro
 finestra con rettangoli in movimento. Saltati quelli che muovono il mouse, il suono, lo STUN pubblico, le
-prestazioni, il controllo sul ritorno del controllo dopo la pausa (mouse in uso) e **la prova del
-puntatore vero** (`--pointer`), che cambia per un momento quello del PC.
+prestazioni e il controllo sul ritorno del controllo dopo la pausa (mouse in uso).
 
-**Non verificati:** il cambio e il ripristino dei puntatori di Windows, il loro aspetto sullo schermo
-e visto da chi è collegato, il ripristino dopo una chiusura forzata, DPI diversi da 100%.
+**Prova del puntatore vero** (`pointer --pointer`, eseguita con il consenso dell'utente): 35 controlli,
+0 errori. I puntatori di sistema cambiano e tornano identici, il file `pointer.changed` compare e
+sparisce, e una modifica lasciata da un'esecuzione interrotta (simulata) viene annullata all'avvio
+successivo. Un controllo separato ha trovato i 12 puntatori uguali a prima.
+
+**Non verificati:** l'aspetto dei puntatori durante una sessione vera, sul PC controllato e visto da
+chi è collegato, il ripristino dopo una vera chiusura forzata di FeliDesk, DPI diversi da 100%.
 
 ---
 
