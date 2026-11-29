@@ -50,6 +50,7 @@ private:
     LRESULT handle(UINT message, WPARAM wParam, LPARAM lParam);
     void sync();
     void addTray();
+    void refreshTrayIcon();  // after a change of resolution or scaling
     void trayMenu();
     std::wstring instanceName() const;
 
@@ -66,6 +67,8 @@ private:
     std::vector<std::function<void()>> posted_;
     UINT taskbarCreated_ = 0;
     bool trayAdded_ = false;
+    int trayIconSize_ = 0;
+    bool toasts_ = false;  // installed edition: notifications are Windows toasts
     bool quitting_ = false;
 };
 

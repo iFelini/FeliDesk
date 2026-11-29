@@ -8,6 +8,7 @@
 
 #include "core/log.h"
 #include "input/injector.h"
+#include "ui/app_icon.h"
 
 namespace fd::ui {
 
@@ -23,9 +24,6 @@ void registerClass() {
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return DefWindowProcW(h, m, w, l); };
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
-        wc.hIconSm = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON,
-                                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
         wc.lpszClassName = kClass;
         return RegisterClassExW(&wc) != 0;
     }();
@@ -80,6 +78,7 @@ bool Window::create(const WindowOptions& options) {
         DwmExtendFrameIntoClientArea(hwnd_, &margins);
     }
 
+    setWindowIcons(hwnd_);
     const float s = scaleFor(hwnd_);
     canvas_.setScale(s);
     canvas_.attach(hwnd_);
@@ -260,6 +259,7 @@ LRESULT Window::handle(UINT m, WPARAM w, LPARAM l) {
             break;
         case WM_DPICHANGED: {
             canvas_.setScale(HIWORD(w) / 96.0f);
+            setWindowIcons(h);
             const RECT* r = reinterpret_cast<const RECT*>(l);
             SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);

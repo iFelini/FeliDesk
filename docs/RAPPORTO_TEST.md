@@ -92,6 +92,30 @@ Verificati end-to-end:
 - installer: installazione silenziosa, aggiornamento con programma aperto, disinstallazione senza
   residui nella cartella, nel registro e nel menu Start; finestra interattiva e sua chiusura.
 
+## Icone e notifiche
+
+Tutte le icone derivano da `resources/logo/felidesk.svg` (da 32 px in su) e `felidesk-small.svg`
+(16–30 px). `python scripts/make_icon.py --check` verifica a ogni dimensione bordi laterali netti,
+allineati ai pixel, e simmetria.
+
+| Verifica | Esito |
+|---|---|
+| `felidesk.ico`: 16, 20, 24, 28, 30, 32, 36, 40, 48, 56, 60, 64, 72, 80, 96, 128, 256 px | generato |
+| PNG: 16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024 px | generati |
+| Le 17 immagini incorporate in FeliDesk, server, setup e programma di rimozione | presenti |
+| Icone della finestra (scala 100 %) | 16 × 16 e 32 × 32 esatte |
+| Notifica reale, installazione predefinita | intestazione e immagine nitide; il clic apre la finestra |
+| Notifica reale, copia portable su D: | logo nell'intestazione, nessuna immagine sgranata; il clic apre la finestra |
+
+Comportamento di Windows rilevato con un programma di prova: per le notifiche classiche, fuori da
+alcune cartelle del profilo utente (anche con l'installazione predefinita) Windows ignora
+l'immagine fornita e rimpicciolisce male l'icona a 256 px, con bordi scalettati. Per questo la
+versione installata usa le notifiche moderne (toast) con un'immagine alla dimensione esatta.
+
+Non verificati: scale diverse da 100 % (le dimensioni sono calcolate dalla scala, ma non osservate),
+Windows 10, tema chiaro delle notifiche, icona nell'area di notifica vista a schermo (era nel menu
+delle icone nascoste).
+
 ## Difetti trovati con le prove e corretti
 
 1. Coordinate errate di un pixel sui monitor a sinistra del principale.

@@ -1,5 +1,6 @@
 // Original line icons on a 24x24 grid (SVG path syntax understood by Canvas::path).
 #pragma once
+#include "ui/logo_paths.h"  // kLogo, kLogoCursor
 
 namespace fd::ui::icon {
 
@@ -44,9 +45,5 @@ inline constexpr const char* kDownload = "M12 4v11M7 10.5l5 5 5-5M5 20h14";
 inline constexpr const char* kUpload = "M12 16V5M7 9.5l5-5 5 5M5 20h14";
 inline constexpr const char* kLink = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.700 5.700l1-1";
 inline constexpr const char* kLock = "M7 11h10a1.500 1.500 0 0 1 1.500 1.500v6A1.500 1.500 0 0 1 17 20H7a1.500 1.500 0 0 1-1.500-1.500v-6A1.500 1.500 0 0 1 7 11zM8.500 11V8a3.500 3.500 0 0 1 7 0v3";
-
-// FeliDesk mark: a screen shaped like a cat's head (original artwork).
-inline constexpr const char* kLogo = "M4.2 3.2L8.9 6.4Q12 5.5 15.1 6.4L19.8 3.2Q20.9 2.6 21 3.9L21.4 13.4C21.4 18.4 17.2 21.4 12 21.4C6.8 21.4 2.6 18.4 2.600 13.400L3 3.900Q3.100 2.600 4.200 3.200Z";
-inline constexpr const char* kLogoCursor = "M9 9.800L16.800 13.600L13.300 14.500L12.100 18Z";
 
 }  // namespace fd::ui::icon

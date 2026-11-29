@@ -73,7 +73,7 @@ target_link_libraries(fd_core PUBLIC LibDataChannel::LibDataChannelStatic LibJui
 file(GLOB FD_UI_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp)
 add_library(fd_ui STATIC ${FD_UI_SOURCES})
 fd_target(fd_ui)
-target_link_libraries(fd_ui PUBLIC fd_core d2d1 dwrite dwmapi uxtheme comctl32 imm32)
+target_link_libraries(fd_ui PUBLIC fd_core d2d1 dwrite dwmapi uxtheme comctl32 imm32 runtimeobject)
 
 set(FD_RES ${CMAKE_SOURCE_DIR}/resources)
 configure_file(${FD_RES}/app.rc.in ${CMAKE_BINARY_DIR}/generated/app.rc @ONLY)
@@ -83,7 +83,8 @@ fd_target(FeliDesk)
 target_link_libraries(FeliDesk PRIVATE fd_ui)
 target_link_options(FeliDesk PRIVATE /MANIFEST:NO)
 
-add_executable(FeliDeskServer server/main.cpp)
+configure_file(${CMAKE_SOURCE_DIR}/server/server.rc.in ${CMAKE_BINARY_DIR}/generated/server.rc @ONLY)
+add_executable(FeliDeskServer server/main.cpp ${CMAKE_BINARY_DIR}/generated/server.rc)
 fd_target(FeliDeskServer)
 target_link_libraries(FeliDeskServer PRIVATE fd_core)
 
@@ -101,6 +102,11 @@ add_dependencies(FeliDeskSetup FeliDesk FeliDeskServer)
 file(GLOB FD_PAYLOAD_TEXTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/docs/*.md ${CMAKE_SOURCE_DIR}/licenses/*)
 set_source_files_properties(${CMAKE_BINARY_DIR}/generated/setup.rc PROPERTIES OBJECT_DEPENDS
   "${CMAKE_BINARY_DIR}/bin/FeliDesk.exe;${CMAKE_BINARY_DIR}/bin/FeliDeskServer.exe;${FD_PAYLOAD_TEXTS}")
+
+# the resource compiler does not report the pictures it embeds: rebuild when they change
+set_property(SOURCE ${CMAKE_BINARY_DIR}/generated/app.rc ${CMAKE_BINARY_DIR}/generated/server.rc
+  ${CMAKE_BINARY_DIR}/generated/setup.rc APPEND PROPERTY OBJECT_DEPENDS
+  ${FD_RES}/felidesk.ico)
 
 if(FD_IPO)
   set_target_properties(fd_core fd_ui FeliDesk FeliDeskServer FeliDeskSetup PROPERTIES

@@ -4,10 +4,12 @@
 #include <shellapi.h>
 
 #include "core/log.h"
+#include "ui/app_icon.h"
 #include "ui/host_windows.h"
 #include "ui/main_window.h"
 #include "ui/session_window.h"
 #include "ui/strings.h"
+#include "ui/toast.h"
 
 namespace fd::ui {
 
@@ -19,6 +21,13 @@ constexpr UINT kPosted = WM_APP + 4;
 constexpr UINT_PTR kClockTimer = 1;
 constexpr int kPanicHotkey = 1;
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+// Scaling of the monitor that carries the taskbar, where tray icons and toasts appear.
+UINT taskbarDpi() {
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const UINT dpi = taskbar ? GetDpiForWindow(taskbar) : 0;
+    return dpi ? dpi : GetDpiForSystem();
+}
 }  // namespace
 
 App& App::get() {
@@ -84,6 +93,8 @@ int App::run(const AppOptions& options) {
         return 1;
     }
 
+    toasts_ = adoptShortcutIdentity();
+
     WNDCLASSW wc{};
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -116,6 +127,7 @@ int App::run(const AppOptions& options) {
     }
 
     KillTimer(hidden_, kClockTimer);
+    clearToasts();
     NOTIFYICONDATAW tray{sizeof tray};
     tray.hWnd = hidden_;
     tray.uID = 1;
@@ -180,6 +192,11 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_TIMER:
             if (w == kClockTimer) sync();
             return 0;
+        case WM_DISPLAYCHANGE:
+        case WM_SETTINGCHANGE:
+        case WM_DPICHANGED:
+            refreshTrayIcon();
+            break;
         case WM_QUERYENDSESSION:
             return TRUE;
         case WM_ENDSESSION:
@@ -297,15 +314,35 @@ void App::addTray() {
     n.uID = 1;
     n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     n.uCallbackMessage = kTray;
-    n.hIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), IMAGE_ICON,
-                                            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+    trayIconSize_ = GetSystemMetricsForDpi(SM_CXSMICON, taskbarDpi());
+    n.hIcon = appIcon(trayIconSize_);
     wcscpy_s(n.szTip, L"FeliDesk");
     trayAdded_ = Shell_NotifyIconW(NIM_ADD, &n) != 0;
     n.uVersion = NOTIFYICON_VERSION_4;
     Shell_NotifyIconW(NIM_SETVERSION, &n);
 }
 
+void App::refreshTrayIcon() {
+    const int size = GetSystemMetricsForDpi(SM_CXSMICON, taskbarDpi());
+    if (!trayAdded_ || size == trayIconSize_) return;
+    NOTIFYICONDATAW n{sizeof n};
+    n.hWnd = hidden_;
+    n.uID = 1;
+    n.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    n.hIcon = appIcon(size);
+    wcscpy_s(n.szTip, L"FeliDesk");
+    if (Shell_NotifyIconW(NIM_MODIFY, &n)) trayIconSize_ = size;
+}
+
 void App::notify(const std::wstring& title, const std::wstring& text) {
+    if (toasts_) {
+        // toasts show the logo at 48 px times the display scaling: supply exactly that size
+        const fs::path picture =
+            iconPicture(MulDiv(48, static_cast<int>(taskbarDpi()), 96), options_.dataDirectory);
+        if (!picture.empty() &&
+            showToast(title, text, picture, [] { get().post([] { get().showMain(); }); }))
+            return;
+    }
     if (!trayAdded_) return;
     NOTIFYICONDATAW n{sizeof n};
     n.hWnd = hidden_;
@@ -313,8 +350,10 @@ void App::notify(const std::wstring& title, const std::wstring& text) {
     n.uFlags = NIF_INFO | NIF_SHOWTIP;
     wcsncpy_s(n.szInfoTitle, title.c_str(), _TRUNCATE);
     wcsncpy_s(n.szInfo, text.c_str(), _TRUNCATE);
-    n.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME;
-    Shell_NotifyIconW(NIM_MODIFY, &n);
+    // No large picture here: Windows would enlarge the tray icon, or shrink the program
+    // icon badly (see toast.h). The notification header carries the logo.
+    n.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
+    if (!Shell_NotifyIconW(NIM_MODIFY, &n)) FD_WARN("notification could not be shown ({})", GetLastError());
 }
 
 void App::trayMenu() {

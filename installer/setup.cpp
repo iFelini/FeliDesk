@@ -6,6 +6,8 @@
 
 #include <knownfolders.h>
 #include <objbase.h>
+#include <propkey.h>
+#include <propvarutil.h>
 #include <shellapi.h>
 #include <shlguid.h>
 #include <shobjidl.h>
@@ -14,6 +16,7 @@
 #include <atomic>
 #include <thread>
 
+#include "ui/app_icon.h"
 #include "ui/strings.h"
 #include "ui/window.h"
 #include "version.h"
@@ -109,11 +112,19 @@ void closeRunning(const fs::path& folder) {
 bool createShortcut(const fs::path& link, const fs::path& target) {
     ComPtr<IShellLinkW> shell;
     ComPtr<IPersistFile> file;
-    return SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell))) &&
-           SUCCEEDED(shell->SetPath(target.c_str())) &&
-           SUCCEEDED(shell->SetWorkingDirectory(target.parent_path().c_str())) &&
-           SUCCEEDED(shell->SetDescription(L"FeliDesk")) && SUCCEEDED(shell.As(&file)) &&
-           SUCCEEDED(file->Save(link.c_str(), TRUE));
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell))) ||
+        FAILED(shell->SetPath(target.c_str())) ||
+        FAILED(shell->SetWorkingDirectory(target.parent_path().c_str())) ||
+        FAILED(shell->SetDescription(L"FeliDesk")) || FAILED(shell->SetIconLocation(target.c_str(), 0)))
+        return false;
+    // same identity as the running program: one taskbar button, one name in notifications
+    ComPtr<IPropertyStore> properties;
+    PROPVARIANT id;
+    if (SUCCEEDED(shell.As(&properties)) && SUCCEEDED(InitPropVariantFromString(ui::kAppUserModelId, &id))) {
+        if (SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID, id))) properties->Commit();
+        PropVariantClear(&id);
+    }
+    return SUCCEEDED(shell.As(&file)) && SUCCEEDED(file->Save(link.c_str(), TRUE));
 }
 
 void setString(HKEY key, const wchar_t* name, const std::wstring& value) {
@@ -190,8 +201,15 @@ void uninstall(const fs::path& folder, bool removeData) {
         std::wstring(run).find(folder.wstring()) != std::wstring::npos)
         RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"FeliDesk");
     RegDeleteKeyW(HKEY_CURRENT_USER, kUninstallKey);
+    const fs::path data = knownFolder(FOLDERID_RoamingAppData) / L"FeliDesk";
+    for (fs::directory_iterator it(data, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::wstring name = it->path().filename().native();
+        if (name.starts_with(L"notification-") && name.ends_with(L".png")) {
+            std::error_code ignored;
+            fs::remove(it->path(), ignored);
+        }
+    }
     if (removeData) {
-        const fs::path data = knownFolder(FOLDERID_RoamingAppData) / L"FeliDesk";
         for (const wchar_t* name : {L"settings.json", L"settings.json.bad", L"identity.bin", L"felidesk.log",
                                     L"felidesk.log.old"})
             fs::remove(data / name, ec);

@@ -13,7 +13,8 @@ Foundation, audio Opus, interfaccia Direct2D, italiano e inglese.
 ## Compilare
 
 Servono Visual Studio Build Tools 2022 (C++ x64, con CMake e Ninja inclusi), Windows SDK 10/11 e Git.
-Python con Pillow serve solo per rigenerare l'icona.
+Python con Pillow serve solo per rigenerare le icone dai disegni SVG in `resources/logo`
+(`python scripts/make_icon.py`, verifica con `--check`).
 
 ```powershell
 .\scripts\fetch-deps.ps1

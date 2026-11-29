@@ -168,6 +168,10 @@ Il registro è in *Impostazioni › Informazioni › Cartella dati e registro* (
 - Schermi **HDR**: i colori trasmessi possono risultare diversi dall'originale.
 - L'audio remoto è quello del dispositivo di uscita predefinito; sul PC controllato continua a sentirsi.
 - La risoluzione massima di codifica è 4096 × 2304.
+- Nella versione **portable** le notifiche mostrano il logo solo nell'intestazione (senza immagine
+  grande): Windows consente le notifiche con immagine solo ai programmi installati, con collegamento
+  nel menu Start. Se avevi già avviato una copia precedente dalla stessa cartella, Windows può
+  conservare la vecchia icona piccola: sposta il programma in un'altra cartella per aggiornarla.
 - La versione portable non trasferisce l'identità su un altro PC o account (la chiave è protetta da Windows).
 
 ## 10. Rimozione

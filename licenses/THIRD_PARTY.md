@@ -22,7 +22,7 @@ commit `9924b454794e00237192c799b7d07d9c7b00af2e`).
 
 Cattura (DXGI Desktop Duplication, GDI), codifica e decodifica H.264/H.265 (Media Foundation e
 codificatori forniti dai driver NVIDIA, AMD o Intel), audio (WASAPI), crittografia (CNG, DPAPI),
-grafica (Direct3D 11, Direct2D, DirectWrite) e immagini (WIC) sono quelli del sistema operativo:
+grafica (Direct3D 11, Direct2D, DirectWrite), notifiche (Windows Runtime) e immagini (WIC) sono quelli del sistema operativo:
 FeliDesk non distribuisce codec video e non richiede licenze di codec proprie.
 
 ## Font del design di riferimento
