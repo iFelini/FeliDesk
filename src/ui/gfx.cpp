@@ -96,6 +96,7 @@ void Canvas::reset() {
     swap_.Reset();
     geometries_.clear();
     backdrop_.Reset();
+    pictures_.clear();
 }
 
 ID3D11Texture2D* Canvas::prepare() {
@@ -275,6 +276,56 @@ void Canvas::backdrop() {
     // one bitmap pixel on one screen pixel, or the grain would be smoothed away
     dc_->DrawBitmap(backdrop_.Get(), D2D1::RectF(0, 0, width(), height()), 1.0f,
                     D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+}
+
+// Decodes with the codecs of Windows, never larger than what a chat bubble needs.
+ID2D1Bitmap* Canvas::loadPicture(const std::wstring& file) {
+    if (auto it = pictures_.find(file); it != pictures_.end()) return it->second.Get();
+    if (pictures_.size() > 48) pictures_.clear();
+    auto& slot = pictures_[file];
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)))
+        return nullptr;
+    UINT w = 0, h = 0;
+    // absurd dimensions would exhaust memory while decoding
+    if (FAILED(frame->GetSize(&w, &h)) || !w || !h || w > 20000 || h > 20000 ||
+        static_cast<uint64_t>(w) * h > 80'000'000)
+        return nullptr;
+    const float k = std::min(1.0f, 640.0f / std::max(w, h));
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+        FAILED(scaler->Initialize(frame.Get(), std::max(1u, static_cast<UINT>(w * k)),
+                                  std::max(1u, static_cast<UINT>(h * k)), WICBitmapInterpolationModeFant)) ||
+        FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+                                     0, WICBitmapPaletteTypeCustom)))
+        return nullptr;
+    if (FAILED(dc_->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &slot))) slot.Reset();
+    return slot.Get();
+}
+
+bool Canvas::pictureSize(const std::wstring& file, float& width, float& height) {
+    ID2D1Bitmap* b = loadPicture(file);
+    if (!b) return false;
+    const D2D1_SIZE_U s = b->GetPixelSize();
+    width = static_cast<float>(s.width);
+    height = static_cast<float>(s.height);
+    return true;
+}
+
+void Canvas::picture(const std::wstring& file, const Rect& r, float radius) {
+    ID2D1Bitmap* b = loadPicture(file);
+    ComPtr<ID2D1RoundedRectangleGeometry> mask;
+    if (!b || FAILED(GfxCore::get().d2d()->CreateRoundedRectangleGeometry({r.d2d(), radius, radius}, &mask))) return;
+    dc_->PushLayer(D2D1::LayerParameters1(r.d2d(), mask.Get()), nullptr);
+    dc_->DrawBitmap(b, r.d2d(), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    dc_->PopLayer();
 }
 
 void Canvas::stripes(const Rect& r, float radius, const Color& color) {

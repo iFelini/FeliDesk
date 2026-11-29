@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/log.h"
+#include "files/share.h"
 #include "version.h"
 
 namespace fd {
@@ -17,7 +18,12 @@ HostSession::~HostSession() = default;
 
 Permissions HostSession::effectivePermissions() const {
     // lock free: used from network, file and clipboard threads
-    return {true, inputAllowed_.load(), true, filesAllowed_.load(), clipboardAllowed_.load()};
+    return {true,
+            inputAllowed_.load(),
+            true,
+            filesAllowed_.load(),
+            clipboardAllowed_.load(),
+            sharedAllowed_.load()};
 }
 
 HostSnapshot HostSession::snapshot() const {
@@ -320,6 +326,7 @@ void HostSession::accept(const Permissions& permissions) {
     inputAllowed_ = permissions.control;
     filesAllowed_ = permissions.files;
     clipboardAllowed_ = permissions.clipboard;
+    sharedAllowed_ = permissions.shared;
     ResumeGrant grant{crypto::randomBytes(32), permissions};
     services_.grantResume(peerKey_, grant);
     startServices(true);
@@ -329,7 +336,7 @@ void HostSession::accept(const Permissions& permissions) {
     } catch (const std::exception&) {
     }
     send({{"t", "accepted"},
-          {"perms", permissions.toJson()},
+          {"perms", announced(permissions).toJson()},
           {"token", base64Encode(grant.token)},
           {"name", services_.config().settings().deviceName},
           {"hevc", hevc},
@@ -337,6 +344,13 @@ void HostSession::accept(const Permissions& permissions) {
     setState(HostState::Active);
     applyPermissions();
     FD_INFO("remote session started with {}", peerId_);
+}
+
+// What the viewer is told: the shared folder only counts if there is one that can be used.
+Permissions HostSession::announced(Permissions p) const {
+    Config& config = services_.config();
+    p.shared = p.shared && files::shareableFolder(config.sharedFolder(), config.directory());
+    return p;
 }
 
 void HostSession::applyStreamSettings(const Json& s) {
@@ -435,6 +449,7 @@ void HostSession::applyPermissions() {
     inputAllowed_ = p.control;
     filesAllowed_ = p.files;
     clipboardAllowed_ = p.clipboard;
+    sharedAllowed_ = p.shared;
     if (p.view && !video_) startVideo();
     if (!p.view && video_) stopVideo();
     if (p.audio && wantAudio_ && !audio_) {
@@ -445,7 +460,7 @@ void HostSession::applyPermissions() {
     if ((!p.audio || !wantAudio_) && audio_) audio_.reset();
     if (!p.control) releaseInput();
     setClipboardSync(p.clipboard && wantClipboard_);
-    if (!p.files)
+    if (!p.files && !p.shared)
         if (auto files = transfers()) files->abortAll("denied");
 }
 
@@ -463,7 +478,7 @@ void HostSession::setPermissions(const Permissions& permissions) {
             s->services_.grantResume(s->peerKey_, *grant);
         }
         s->applyPermissions();
-        s->send({{"t", "perms"}, {"perms", permissions.toJson()}});
+        s->send({{"t", "perms"}, {"perms", s->announced(permissions).toJson()}});
         s->services_.changed();
     });
 }
@@ -495,6 +510,7 @@ void HostSession::onInput(const uint8_t* data, size_t size, bool motion) {
 void HostSession::disconnect() {
     inputAllowed_ = false;  // stop input immediately, before the executor gets to it
     filesAllowed_ = false;
+    sharedAllowed_ = false;
     clipboardAllowed_ = false;
     std::weak_ptr<HostSession> weak = self();
     services_.executor().post([weak] {
@@ -510,6 +526,7 @@ void HostSession::end(const std::string& reason, bool revoke) {
     const bool wasActive = activeSince_ != 0;
     inputAllowed_ = false;
     filesAllowed_ = false;
+    sharedAllowed_ = false;
     clipboardAllowed_ = false;
     if (reason == "local") send({{"t", "bye"}, {"reason", "closed"}});
     if (attemptOpen_) {

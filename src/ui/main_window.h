@@ -21,6 +21,7 @@ protected:
     LRESULT handle(UINT message, WPARAM wParam, LPARAM lParam) override;
 
 private:
+    void chooseSharedFolder(Ui& ui);
     void titleBar(Ui& ui, const Rect& bar);
     void home(Ui& ui, Rect area);
     void setupBanner(Ui& ui, const Rect& r);

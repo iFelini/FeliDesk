@@ -1,4 +1,29 @@
-# FeliDesk 1.1.0 – rapporto dei test
+# FeliDesk 1.2.0 – rapporto dei test
+
+Data: 29 novembre 2026, un solo computer. **La 1.2.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Permesso *Trasferire file* rinominato **Accesso al File System**.
+- Nuovo permesso **Cartella condivisa** con cartella scelta dal proprietario.
+- File nella chat, con anteprima delle immagini.
+
+## Esito: 21 test, 791 controlli, 0 errori
+
+Comprendono tutte le prove precedenti non interattive (sessioni complete, file nei due sensi, relay,
+audio, appunti, percorso GDI) e:
+
+| Test | Cosa verifica |
+|---|---|
+| share-and-chat (63 controlli) | cartelle non condivisibili; tentativi di uscita con `..`, percorsi assoluti e una *junction* reale, in elenco, scaricamento e caricamento; sola cartella e accesso completo; allegati senza permessi sui file, conferma per i file non immagine |
+| chat-view | la chat con allegati disegnata dal pannello reale fuori dallo schermo e controllata a vista |
+
+Non eseguiti su questa versione: **input-live** e **remote-window** (muovono il mouse), STUN pubblico,
+prestazioni, la pagina Sicurezza e le finestre di richiesta con le nuove righe viste a schermo,
+trascinamento di file sulla chat, finestre di scelta file e cartella, compatibilità con la 1.1.0.
+
+---
+
+# Rapporto della versione 1.1.0
 
 Data: 29 novembre 2026. Prove automatiche eseguite **su un solo computer**. Il collegamento tra i due
 PC dell'utente è stato confermato funzionante dall'utente con la versione 1.0.0, non ancora con la 1.1.0.

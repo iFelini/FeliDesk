@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include "core/log.h"
+#include "files/share.h"
 #include "ui/app_icon.h"
 #include "ui/host_windows.h"
 #include "ui/main_window.h"
@@ -404,7 +405,8 @@ void App::copyText(const std::wstring& text) {
 void App::openPath(const fs::path& path) {
     // Folders only: opening arbitrary received files is left to the user and Explorer.
     std::error_code ec;
-    if (fs::is_directory(path, ec) || path.extension() == L".txt" || path.extension() == L".log" ||
+    if (fs::is_directory(path, ec) || files::isPicture(path) || path.extension() == L".txt" ||
+        path.extension() == L".log" ||
         path.extension() == L".md")
         ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }

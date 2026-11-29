@@ -11,7 +11,8 @@
 namespace fd {
 
 Json Permissions::toJson() const {
-    return {{"view", view}, {"control", control}, {"audio", audio}, {"files", files}, {"clipboard", clipboard}};
+    return {{"view", view},   {"control", control},     {"audio", audio},
+            {"files", files}, {"clipboard", clipboard}, {"shared", shared}};
 }
 
 Permissions Permissions::fromJson(const Json& j) {
@@ -23,6 +24,7 @@ Permissions Permissions::fromJson(const Json& j) {
     p.audio = flag("audio");
     p.files = flag("files");
     p.clipboard = flag("clipboard");
+    p.shared = flag("shared");
     return p;
 }
 
@@ -116,6 +118,7 @@ void Config::load() {
     read(s, "playAudio", c.playAudio);
     read(s, "syncClipboard", c.syncClipboard);
     read(s, "downloadDir", c.downloadDir);
+    read(s, "sharedFolder", c.sharedFolder);
     read(s, "startWithWindows", c.startWithWindows);
     read(s, "minimizeToTray", c.minimizeToTray);
     c.serverPort = std::clamp(c.serverPort, 1, 65535);
@@ -182,6 +185,7 @@ void Config::save() {
                             {"playAudio", c.playAudio},
                             {"syncClipboard", c.syncClipboard},
                             {"downloadDir", c.downloadDir},
+                            {"sharedFolder", c.sharedFolder},
                             {"startWithWindows", c.startWithWindows},
                             {"minimizeToTray", c.minimizeToTray}};
         Json devices = Json::array();
@@ -309,6 +313,11 @@ fs::path Config::downloadDirectory() const {
     std::string custom = settings().downloadDir;
     if (!custom.empty()) return utf8Path(custom);
     return knownFolder(FOLDERID_Downloads) / L"FeliDesk";
+}
+
+fs::path Config::sharedFolder() const {
+    std::lock_guard lock(mutex_);
+    return settings_.sharedFolder.empty() ? fs::path() : utf8Path(settings_.sharedFolder);
 }
 
 }  // namespace fd

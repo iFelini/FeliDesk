@@ -54,8 +54,12 @@ public:
 
 struct ChatMessage {
     bool mine = false;
-    std::string text;
+    std::string text;  // the file name for an attachment
     int64_t time = 0;
+    // attachments: the transfer that carries the file, while its manager exists
+    uint32_t file = 0;
+    uint64_t size = 0;
+    std::weak_ptr<files::TransferManager> source{};
 };
 
 struct Transcript {
@@ -77,6 +81,8 @@ public:
     const std::string& sessionId() const { return sessionId_; }
     std::vector<ChatMessage> chat() const;
     void sendChat(const std::string& text);  // any thread
+    // Sends a file as a chat message; false if it cannot be sent (folder, too large).
+    bool sendChatFile(const fs::path& file);
     int unreadChat() const;
     void markChatRead();
     std::shared_ptr<files::TransferManager> transfers() const;
@@ -103,6 +109,7 @@ protected:
     std::atomic<int> rtt_{-1};
 
 private:
+    void addChat(ChatMessage message);
     std::shared_ptr<net::Peer> peer_;
     std::shared_ptr<files::TransferManager> files_;
     std::unique_ptr<input::ClipboardSync> clipboard_;

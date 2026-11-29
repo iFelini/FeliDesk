@@ -3,6 +3,7 @@
 #include <cctype>
 
 #include "core/log.h"
+#include "files/share.h"
 
 namespace fd {
 
@@ -101,6 +102,27 @@ void SessionBase::sendChat(const std::string& text) {
     services_.changed();
 }
 
+void SessionBase::addChat(ChatMessage message) {
+    {
+        std::lock_guard lock(mutex_);
+        if (!message.mine) ++unread_;
+        chat_.push_back(std::move(message));
+        if (chat_.size() > 500) chat_.erase(chat_.begin());
+    }
+    services_.changed();
+}
+
+bool SessionBase::sendChatFile(const fs::path& file) {
+    auto manager = transfers();
+    if (!manager) return false;
+    const uint32_t id = manager->sendChatFile(file);
+    if (!id) return false;
+    std::error_code ec;
+    const uint64_t size = fs::file_size(file, ec);
+    addChat({true, pathUtf8(file.filename()), unixSeconds(), id, ec ? 0 : size, manager});
+    return true;
+}
+
 std::shared_ptr<files::TransferManager> SessionBase::transfers() const {
     std::lock_guard lock(mutex_);
     return files_;
@@ -128,12 +150,31 @@ void SessionBase::startServices(bool host) {
     hooks.downloadDir = [config] { return config->downloadDirectory(); };
     hooks.allowed = [weak] {
         auto self = weak.lock();
+        if (!self) return false;
+        const Permissions p = self->effectivePermissions();
+        return p.files || p.shared;
+    };
+    hooks.fullAccess = [weak] {
+        auto self = weak.lock();
         return self && self->effectivePermissions().files;
+    };
+    hooks.sharedRoot = [weak, config, host]() -> fs::path {
+        auto self = weak.lock();
+        return host && self && self->effectivePermissions().shared ? config->sharedFolder() : fs::path();
+    };
+    hooks.shareable = [config](const fs::path& folder) {
+        return files::shareableFolder(folder, config->directory());
     };
     hooks.changed = [weak] {
         if (auto self = weak.lock()) self->services_.changed();
     };
+    // the manager that calls this is known only once it exists
+    auto holder = std::make_shared<std::weak_ptr<files::TransferManager>>();
+    hooks.chatFile = [weak, holder](uint32_t id, const std::string& name, uint64_t size) {
+        if (auto self = weak.lock()) self->addChat({false, name, unixSeconds(), id, size, *holder});
+    };
     auto manager = std::make_shared<files::TransferManager>(host, std::move(hooks));
+    *holder = manager;
     std::lock_guard lock(mutex_);
     files_ = std::move(manager);
 }

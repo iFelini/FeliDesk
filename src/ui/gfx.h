@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <wincodec.h>
 #include <vector>
 
 #include "video/d3d.h"
@@ -149,6 +150,10 @@ public:
     void glow(float cx, float cy, float rx, float ry, const Color& color);
     void stripes(const Rect& r, float radius, const Color& color);  // diagonal hatching
     void backdrop();                                                // the window background
+    // Size in pixels of a picture file, scaled to at most 640; false if it cannot be shown.
+    bool pictureSize(const std::wstring& file, float& width, float& height);
+    // Draws it into `r`, with rounded corners. Call pictureSize first.
+    void picture(const std::wstring& file, const Rect& r, float radius);
     void text(std::wstring_view s, const Rect& r, const TextStyle& style);
     float textWidth(std::wstring_view s, float size, Weight weight = Weight::Regular, float spacing = 0);
     float textHeight(std::wstring_view s, float width, float size, Weight weight = Weight::Regular);
@@ -165,6 +170,8 @@ public:
 
 private:
     ID2D1SolidColorBrush* brush(const Color& c);
+    ID2D1Bitmap* loadPicture(const std::wstring& file);
+    std::map<std::wstring, ComPtr<ID2D1Bitmap>> pictures_;  // empty entry: unreadable
     ComPtr<IDWriteTextLayout> layout(std::wstring_view s, float w, float h, const TextStyle& style);
     ID2D1PathGeometry* geometry(const char* data);
 

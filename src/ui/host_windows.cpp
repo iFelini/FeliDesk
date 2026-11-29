@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <thread>
 
+#include "files/share.h"
+#include "input/remote_guard.h"
 #include "ui/app.h"
 #include "ui/strings.h"
 
@@ -83,7 +85,20 @@ void RequestWindow::draw(Ui& ui) {
     row("req.view", tr(L"Vedere lo schermo", L"See the screen"), permissions_.view);
     row("req.control", tr(L"Controllare mouse e tastiera", L"Control mouse and keyboard"), permissions_.control);
     row("req.audio", tr(L"Ascoltare l'audio", L"Hear audio"), permissions_.audio);
-    row("req.files", tr(L"Trasferire file", L"Transfer files"), permissions_.files);
+    row("req.files", tr(L"Accesso al File System", L"File system access"), permissions_.files);
+    {
+        Config& config = App::get().engine().config();
+        const fs::path folder = config.sharedFolder();
+        const bool usable = files::shareableFolder(folder, config.directory());
+        const Rect r = area.takeTop(34, 2);
+        const std::wstring text =
+            tr(L"Cartella condivisa", L"Shared folder") + std::wstring(L"  ·  ") +
+            (usable ? folder.filename().wstring() : tr(L"nessuna scelta", L"none chosen"));
+        c.text(text, {r.x, r.y, r.w - 60, r.h}, {13.5f, Weight::Regular, usable ? kTextSoft : kTextDim});
+        if (!usable) permissions_.shared = false;
+        if (ui.toggle("req.shared", r.right() - 8, r.cy(), permissions_.shared, usable))
+            permissions_.shared = !permissions_.shared, invalidate();
+    }
     row("req.clip", tr(L"Condividere gli appunti", L"Share the clipboard"), permissions_.clipboard);
     ui.endScroll(area.y - top);
 
@@ -167,7 +182,13 @@ LRESULT IndicatorWindow::handle(UINT m, WPARAM w, LPARAM l) {
     if (m == WM_DROPFILES) {
         const auto dropped = FilesPanel::droppedFiles(reinterpret_cast<HDROP>(w));
         auto manager = session_->transfers();
-        if (manager && session_->snapshot().permissions.files && !dropped.empty()) {
+        const bool full = session_->snapshot().permissions.files;
+        // dropping onto the chat sends attachments; a remote operator may only do that
+        // with the permission on files, or it would hand itself any file of this computer
+        if (panel_ == Panel::Chat) {
+            if (full || !input::latestActionInjected()) ChatPanel::attach(session_, dropped);
+            invalidate();
+        } else if (manager && full && !dropped.empty()) {
             std::vector<fs::path> paths(dropped.begin(), dropped.end());
             std::thread([manager, paths] { manager->sendPaths(paths); }).detach();
             if (panel_ != Panel::Files) select(Panel::Files);
@@ -232,7 +253,8 @@ void IndicatorWindow::draw(Ui& ui) {
         row("ind.p.view", tr(L"Vedere lo schermo", L"See the screen"), p.view);
         row("ind.p.control", tr(L"Controllare mouse e tastiera", L"Control mouse and keyboard"), p.control);
         row("ind.p.audio", tr(L"Ascoltare l'audio", L"Hear audio"), p.audio);
-        row("ind.p.files", tr(L"Trasferire file", L"Transfer files"), p.files);
+        row("ind.p.files", tr(L"Accesso al File System", L"File system access"), p.files);
+        row("ind.p.shared", tr(L"Cartella condivisa", L"Shared folder"), p.shared);
         row("ind.p.clip", tr(L"Condividere gli appunti", L"Share the clipboard"), p.clipboard);
         if (!(p == s.permissions)) session_->setPermissions(p);
         if (!s.video.encoder.empty()) {
@@ -242,9 +264,9 @@ void IndicatorWindow::draw(Ui& ui) {
             c.text(info, body.takeBottom(22), {11.5f, Weight::Light, kTextDim, Align::Center});
         }
     } else if (panel_ == Panel::Chat) {
-        chat_.draw(ui, body, *session_);
+        chat_.draw(ui, body, session_, hwnd_);
     } else {
-        files_.draw(ui, body, session_, s.permissions.files, hwnd_);
+        files_.draw(ui, body, session_, s.permissions.files, s.permissions.files, hwnd_);
     }
 }
 

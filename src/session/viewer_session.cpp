@@ -34,7 +34,7 @@ ViewerSession::~ViewerSession() {
 Permissions ViewerSession::effectivePermissions() const {
     std::lock_guard lock(mutex_);
     Permissions p = granted_;
-    if (state_ != ViewerState::Active) p = {false, false, false, false, false};
+    if (state_ != ViewerState::Active) p = {false, false, false, false, false, false};
     return p;
 }
 

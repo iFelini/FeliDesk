@@ -41,6 +41,7 @@ inline constexpr const char* kExitFullscreen = "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 
 inline constexpr const char* kDisconnect = "M12 3.5v8M7 6.2a8 8 0 1 0 10 0";
 inline constexpr const char* kChevronUp = "M6 14.5l6-6 6 6";
 inline constexpr const char* kChevronDown = "M6 9.5l6 6 6-6";
+inline constexpr const char* kPaperclip = "M20 11.500l-8 8a5 5 0 0 1-7-7l8.500-8.500a3.200 3.200 0 0 1 4.500 4.500l-8.500 8.500a1.500 1.500 0 0 1-2.100-2.100l7.500-7.500";
 inline constexpr const char* kDownload = "M12 4v11M7 10.5l5 5 5-5M5 20h14";
 inline constexpr const char* kUpload = "M12 16V5M7 9.5l5-5 5 5M5 20h14";
 inline constexpr const char* kLink = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.700 5.700l1-1";

@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.1.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.1.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.2.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.2.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -79,7 +79,8 @@ software può aggirarlo.
 
 ### Chi riceve la richiesta
 La finestra mostra nome, ID, codice di verifica e impronta della chiave. Scegli i permessi (schermo,
-mouse e tastiera, audio, file, appunti) e premi **Accetta** o **Rifiuta**. Senza risposta la richiesta
+mouse e tastiera, audio, **Accesso al File System**, **Cartella condivisa**, appunti) e premi
+**Accetta** o **Rifiuta**. Senza risposta la richiesta
 scade dopo 60 secondi.
 
 La casella **Autorizza questo dispositivo…** gli permette di entrare in futuro senza conferma; si
@@ -129,6 +130,23 @@ Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati 
 
 ## 5. File
 
+Ci sono due permessi, indipendenti:
+
+| Permesso | Cosa può fare l'altro |
+|---|---|
+| **Accesso al File System** | Sfogliare e scaricare i file di tutto il computer e inviarne (arrivano nella cartella dei file ricevuti). |
+| **Cartella condivisa** | Vedere, scaricare e caricare file **soltanto** nella cartella che hai scelto. Non vede dove si trova. |
+
+**Scegliere la cartella:** *Impostazioni › Sicurezza*, sotto *Permessi proposti*, **Scegli
+cartella** (la richiesta compare anche attivando il permesso la prima volta). Non si possono
+condividere un disco intero, né le cartelle di Windows, dei programmi o dei dati delle applicazioni.
+I collegamenti (scorciatoie di cartella, *junction*) che portano fuori non vengono mostrati né seguiti.
+
+**Dal lato di chi controlla:** con la sola cartella condivisa la scheda si chiama **Cartella
+condivisa**. **Scarica** prende gli elementi selezionati; **Carica qui** (o trascinando i file mentre
+la cartella è aperta) li mette nella cartella che stai guardando. Con l'accesso completo, la cartella
+condivisa compare in cima all'elenco del PC remoto.
+
 - Trascina file o cartelle sulla finestra di sessione (o sull'indicatore, dal lato controllato),
   oppure usa **Invia file** / **Invia cartella**.
 - La scheda **PC remoto** permette di sfogliare l'altro computer e **scaricare** gli elementi
@@ -138,6 +156,16 @@ Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati 
 - Ogni file è verificato con SHA-256. Windows li considera provenienti da un altro computer.
 - Ciò che il PC controllato ti invia di sua iniziativa richiede la tua conferma.
 - Se il collegamento cade, il trasferimento in corso si interrompe e va ripetuto.
+
+### File nella chat
+
+Nella chat premi la **graffetta**, oppure trascina un file sulla chat aperta. Le **immagini** (PNG,
+JPG, GIF, BMP, WEBP fino a 20 MB) arrivano subito e si vedono nella conversazione; un clic le apre.
+Gli altri file (fino a 200 MB) compaiono con i pulsanti **Salva** e **Rifiuta**. Tutto ciò che arriva
+dalla chat finisce in *Download\FeliDesk\Chat*.
+
+La chat con i suoi allegati **non richiede i permessi sui file**: chi è collegato può sempre
+inviarti allegati, ma solo in quella cartella. Gli allegati restano visibili finché dura la sessione.
 
 ## 6. Accesso non presidiato
 

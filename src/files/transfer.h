@@ -33,6 +33,8 @@ struct TransferInfo {
     TransferState state = TransferState::Waiting;
     std::string error;  // error code: "denied", "space", "read", "write", "hash", "invalid", "lost"
     fs::path destination;  // incoming only
+    bool chat = false;     // a file sent in the chat
+    fs::path file;         // the first file: the original when sending, the saved copy once received
 };
 
 struct RemoteEntry {
@@ -48,6 +50,7 @@ struct RemoteListing {
     std::string parent;
     bool truncated = false;
     bool failed = false;
+    bool top = true;  // nothing above this folder is offered
     std::vector<RemoteEntry> entries;
 };
 
@@ -57,15 +60,32 @@ public:
         std::function<bool(const void* data, size_t size)> send;
         std::function<size_t()> buffered;
         std::function<fs::path()> downloadDir;
-        std::function<bool()> allowed;  // current "files" permission
+        std::function<bool()> allowed;     // any permission on files at all
+        std::function<bool()> fullAccess;  // the whole file system
+        // host only: the shared folder while its permission is granted, else empty
+        std::function<fs::path()> sharedRoot;
+        std::function<bool(const fs::path&)> shareable;  // see shareableFolder()
         std::function<void()> changed;
+        // a file arrived in the chat (network thread)
+        std::function<void(uint32_t id, const std::string& name, uint64_t size)> chatFile;
     };
+    // Files sent in the chat need no permission on files: they only ever go into the "Chat"
+    // folder of the receiver, one at a time and up to this size. Pictures up to the smaller
+    // size are received at once so that they show in the conversation; anything else waits
+    // for the receiver to save it.
+    static constexpr uint64_t kMaxChatFile = 200ull << 20;
+    static constexpr uint64_t kMaxChatPicture = 20ull << 20;
     // `host` managers answer browse and download requests and accept uploads at once;
     // the viewer asks its user before accepting files it did not request.
     TransferManager(bool host, Hooks hooks);
     ~TransferManager();
 
-    void sendPaths(const std::vector<fs::path>& paths, bool requested = false);
+    // `destination` is a "share:..." folder of the host to upload into (empty: the default).
+    // `source` is set when the files are served out of the shared folder.
+    void sendPaths(const std::vector<fs::path>& paths, bool requested = false,
+                   const std::string& destination = {}, const fs::path& source = {});
+    // Returns the transfer id, or 0 if the file cannot be sent in the chat.
+    uint32_t sendChatFile(const fs::path& file);
     void respond(uint32_t id, bool accept);
     void cancel(uint32_t id);
     void dismiss(uint32_t id);
@@ -87,6 +107,8 @@ private:
     struct Outgoing {
         TransferInfo info;
         std::vector<SourceFile> files;
+        fs::path source;  // the shared folder the files must stay inside, if any
+        bool chat = false;
         bool requested = false;
         bool accepted = false;
         std::atomic<bool> cancelled{false};
@@ -102,18 +124,24 @@ private:
     struct Incoming {
         TransferInfo info;
         std::vector<TargetFile> files;
+        fs::path base;   // where the files are written
+        fs::path share;  // the shared folder they must stay inside, if any
+        bool chat = false;
         HANDLE handle = INVALID_HANDLE_VALUE;
         int open = -1;
         std::shared_ptr<void> hash;
         int failed = 0;
     };
 
+    // Whether a transfer tied to that shared folder (or to none) may still run.
+    bool permitted(const fs::path& share) const;
     void worker();
     void transmit(const std::shared_ptr<Outgoing>& job);
     void sendJson(const Json& j);
     void onJson(const Json& j);
     void onData(const uint8_t* data, size_t size);
     void onOffer(const Json& j);
+    void onChatOffer(const Json& j);
     void startIncoming(Incoming& in);
     void failIncoming(Incoming& in, const std::string& error, bool notify);
     void closeFile(Incoming& in, bool discard);
@@ -132,6 +160,7 @@ private:
     uint32_t nextId_ = 1;
     uint32_t nextRequest_ = 1;
     int expectedPulls_ = 0;
+    int autoPictures_ = 0;  // pictures received without asking, limited per session
     uint64_t lastNotify_ = 0;
     std::atomic<bool> stop_{false};
     std::thread thread_;

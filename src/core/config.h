@@ -16,13 +16,15 @@ struct Permissions {
     bool view = true;
     bool control = true;
     bool audio = true;
-    bool files = true;
+    bool files = true;  // access to the whole file system
     bool clipboard = true;
+    bool shared = false;  // only the shared folder (Settings::sharedFolder)
     bool operator==(const Permissions&) const = default;
     Json toJson() const;
     static Permissions fromJson(const Json& j);
     Permissions intersect(const Permissions& o) const {
-        return {view && o.view, control && o.control, audio && o.audio, files && o.files, clipboard && o.clipboard};
+        return {view && o.view,   control && o.control,     audio && o.audio,
+                files && o.files, clipboard && o.clipboard, shared && o.shared};
     }
 };
 
@@ -63,6 +65,7 @@ struct Settings {
     bool syncClipboard = true;
 
     std::string downloadDir;
+    std::string sharedFolder;  // what the "shared folder" permission opens; empty = none
     bool startWithWindows = false;
     bool minimizeToTray = true;
 };
@@ -118,6 +121,7 @@ public:
     void touchTrusted(const std::string& publicKey);
 
     fs::path downloadDirectory() const;
+    fs::path sharedFolder() const;  // empty if none was chosen
 
 private:
     void load();

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <thread>
 
+#include "files/share.h"
 #include "ui/app.h"
 #include "ui/strings.h"
 #include "version.h"
@@ -55,7 +56,16 @@ Permissions permissionRows(Ui& ui, const std::string& id, Rect& area, Permission
                      p.control))
         p.control = !p.control;
     if (ui.toggleRow(id + ".audio", area, tr(L"Ascoltare l'audio", L"Hear audio"), L"", p.audio)) p.audio = !p.audio;
-    if (ui.toggleRow(id + ".files", area, tr(L"Trasferire file", L"Transfer files"), L"", p.files)) p.files = !p.files;
+    if (ui.toggleRow(id + ".files", area, tr(L"Accesso al File System", L"File system access"),
+                     tr(L"Vedere, scaricare e inviare file di tutto il computer.",
+                        L"See, download and send files of the whole computer."),
+                     p.files))
+        p.files = !p.files;
+    if (ui.toggleRow(id + ".shared", area, tr(L"Cartella condivisa", L"Shared folder"),
+                     tr(L"Vedere, scaricare e caricare file solo nella cartella scelta.",
+                        L"See, download and upload files in the chosen folder only."),
+                     p.shared))
+        p.shared = !p.shared;
     if (ui.toggleRow(id + ".clip", area, tr(L"Condividere gli appunti", L"Share the clipboard"), L"", p.clipboard))
         p.clipboard = !p.clipboard;
     return p;
@@ -746,7 +756,8 @@ void MainWindow::devices(Ui& ui, Rect area) {
         add(t.permissions.view, tr(L"schermo", L"screen"));
         add(t.permissions.control, tr(L"controllo", L"control"));
         add(t.permissions.audio, tr(L"audio", L"audio"));
-        add(t.permissions.files, tr(L"file", L"files"));
+        add(t.permissions.files, tr(L"file system", L"file system"));
+        add(t.permissions.shared, tr(L"cartella condivisa", L"shared folder"));
         add(t.permissions.clipboard, tr(L"appunti", L"clipboard"));
         c.text(widen(t.name) + L"  ·  " + formatId(t.id), {parts.x, row.y + 10, parts.w, 22}, {14.5f, Weight::Medium});
         c.text(perms + L"  ·  " + tr(L"ultimo accesso ", L"last access ") + formatWhen(t.lastSeen),
@@ -872,6 +883,20 @@ float MainWindow::general(Ui& ui, Rect area) {
     return area.y;
 }
 
+void MainWindow::chooseSharedFolder(Ui& ui) {
+    ui.defer([this] {
+        const auto picked = pickFiles(hwnd_, true, false);
+        if (picked.empty()) return;
+        Config& config = App::get().engine().config();
+        if (!files::shareableFolder(picked.front(), config.directory()))
+            toast(tr(L"Non si possono condividere dischi interi o cartelle di sistema e dei programmi",
+                     L"Whole drives and system or program folders cannot be shared"));
+        else
+            config.update([&](Settings& v) { v.sharedFolder = narrow(picked.front()); });
+        invalidate();
+    });
+}
+
 float MainWindow::security(Ui& ui, Rect area) {
     Engine& engine = App::get().engine();
     Config& config = engine.config();
@@ -903,7 +928,35 @@ float MainWindow::security(Ui& ui, Rect area) {
                L"Preselected in the connection request; you can change them every time."));
     {
         const Permissions p = permissionRows(ui, "sec.default", area, s.defaultPermissions);
-        if (!(p == s.defaultPermissions)) config.update([&](Settings& v) { v.defaultPermissions = p; });
+        if (!(p == s.defaultPermissions)) {
+            config.update([&](Settings& v) { v.defaultPermissions = p; });
+            if (p.shared && !s.defaultPermissions.shared && s.sharedFolder.empty()) chooseSharedFolder(ui);
+        }
+        area.takeTop(4);
+        const fs::path folder = config.sharedFolder();
+        note(ui, area,
+             folder.empty() ? tr(L"Cartella condivisa: nessuna scelta.", L"Shared folder: none chosen.")
+                            : (tr(L"Cartella condivisa: ", L"Shared folder: ") + folder.wstring()));
+        if (!folder.empty() && !files::shareableFolder(folder, config.directory()))
+            note(ui, area, tr(L"Questa cartella non è utilizzabile: scegline un'altra.",
+                              L"This folder cannot be used: choose another."),
+                 Color(0xFF9A9E));
+        Rect row = area.takeTop(38, 8);
+        const std::wstring choose = tr(L"Scegli cartella", L"Choose folder"), open = tr(L"Apri", L"Open"),
+                           clear = tr(L"Rimuovi", L"Remove");
+        if (ui.button("sec.share.choose", row.takeLeft(ui.buttonWidth(choose, true, 38), 10), choose,
+                      ButtonKind::Ghost, icon::kFolder))
+            chooseSharedFolder(ui);
+        if (!folder.empty()) {
+            if (ui.button("sec.share.open", row.takeLeft(ui.buttonWidth(open, false, 38), 10), open,
+                          ButtonKind::Ghost))
+                ui.defer([folder] { App::openPath(folder); });
+            if (ui.button("sec.share.clear", row.takeLeft(ui.buttonWidth(clear, false, 38), 10), clear,
+                          ButtonKind::Ghost)) {
+                config.update([](Settings& v) { v.sharedFolder.clear(); });
+                invalidate();
+            }
+        }
     }
 
     divider(ui, area);
@@ -959,7 +1012,10 @@ float MainWindow::security(Ui& ui, Rect area) {
         area.takeTop(6);
         note(ui, area, tr(L"Permessi per chi entra con la password:", L"Permissions for password access:"));
         const Permissions p = permissionRows(ui, "sec.unattended.p", area, s.unattendedPermissions);
-        if (!(p == s.unattendedPermissions)) config.update([&](Settings& v) { v.unattendedPermissions = p; });
+        if (!(p == s.unattendedPermissions)) {
+            config.update([&](Settings& v) { v.unattendedPermissions = p; });
+            if (p.shared && !s.unattendedPermissions.shared && s.sharedFolder.empty()) chooseSharedFolder(ui);
+        }
     }
     divider(ui, area);
     section(ui, area, tr(L"Identità di questo computer", L"Identity of this computer"),

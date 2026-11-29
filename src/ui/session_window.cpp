@@ -272,11 +272,13 @@ void SessionWindow::toolbar(Ui& ui, const ViewerSnapshot& s) {
     int offers = 0;
     if (auto m = session_->transfers())
         for (const auto& t : m->transfers())
-            offers += !t.outgoing && t.state == files::TransferState::Offered;
+            offers += !t.chat && !t.outgoing && t.state == files::TransferState::Offered;
+    const bool anyFiles = s.permissions.files || s.permissions.shared;
     if (item("bar.files", icon::kFolder,
-             s.permissions.files ? tr(L"Trasferimento file", L"File transfer")
-                                 : tr(L"File non consentiti", L"Files not allowed"),
-             panel_ == Panel::Files, s.permissions.files, panel_ == Panel::Files ? 0 : offers))
+             s.permissions.files    ? tr(L"Trasferimento file", L"File transfer")
+             : s.permissions.shared ? tr(L"Cartella condivisa", L"Shared folder")
+                                    : tr(L"File non consentiti", L"Files not allowed"),
+             panel_ == Panel::Files, anyFiles, panel_ == Panel::Files ? 0 : offers))
         togglePanel(Panel::Files);
     if (item("bar.shot", icon::kCamera, tr(L"Salva schermata", L"Save screenshot"), false))
         ui.defer([this] { screenshot(); });
@@ -404,10 +406,12 @@ void SessionWindow::sidePanel(Ui& ui) {
         ui.defer([this] { togglePanel(panel_); });
     c.text(panel_ == Panel::Chat ? tr(L"Chat", L"Chat") : tr(L"File", L"Files"), head.inset(4, 0),
            {18, Weight::Medium});
-    if (panel_ == Panel::Chat)
-        chat_.draw(ui, in, *session_);
-    else
-        files_.draw(ui, in, session_, session_->snapshot().permissions.files, hwnd_);
+    if (panel_ == Panel::Chat) {
+        chat_.draw(ui, in, session_, hwnd_);
+    } else {
+        const Permissions p = session_->snapshot().permissions;
+        files_.draw(ui, in, session_, p.files || p.shared, p.files, hwnd_);
+    }
 }
 
 void SessionWindow::statsCard(Ui& ui, const ViewerSnapshot& s) {
@@ -836,9 +840,13 @@ LRESULT SessionWindow::handle(UINT m, WPARAM w, LPARAM l) {
             const auto dropped = FilesPanel::droppedFiles(reinterpret_cast<HDROP>(w));
             const auto s = session_->snapshot();
             auto manager = session_->transfers();
-            if (manager && s.permissions.files && !dropped.empty()) {
+            if (panel_ == Panel::Chat) {
+                ChatPanel::attach(session_, dropped);
+                invalidate();
+            } else if (manager && (s.permissions.files || s.permissions.shared) && !dropped.empty()) {
                 std::vector<fs::path> paths(dropped.begin(), dropped.end());
-                std::thread([manager, paths] { manager->sendPaths(paths); }).detach();
+                const std::string folder = panel_ == Panel::Files ? files_.uploadTarget(*manager) : std::string();
+                std::thread([manager, paths, folder] { manager->sendPaths(paths, false, folder); }).detach();
                 panel_ = Panel::Files;
                 invalidate();
             }

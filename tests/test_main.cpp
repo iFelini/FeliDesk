@@ -4,12 +4,14 @@
 //   felidesk_tests                 run everything that does not touch mouse or keyboard
 //   felidesk_tests --input         additionally inject input into a window owned by the test
 //   felidesk_tests --perf N        measure a 1080p session for N seconds
+//   felidesk_tests --views         save pictures of the chat, drawn outside the screen
 //   felidesk_tests --filter NAME   run only tests whose name contains NAME
 #include <winsock2.h>
 #include <windows.h>
 #include <ws2tcpip.h>
 
 #include <bcrypt.h>
+#include <knownfolders.h>
 #include <mmsystem.h>
 #include <objbase.h>
 #include <psapi.h>
@@ -29,6 +31,7 @@
 #include "core/image.h"
 #include "core/log.h"
 #include "input/clipboard.h"
+#include "files/share.h"
 #include "input/injector.h"
 #include "input/remote_guard.h"
 #include "session/engine.h"
@@ -36,6 +39,7 @@
 #include "video/encoder.h"
 #include "video/host_pipeline.h"
 #include "ui/backdrop.h"
+#include "ui/panels.h"
 #include "ui/remote_policy.h"
 #include "ui/window.h"
 
@@ -46,6 +50,7 @@ namespace {
 int gChecks = 0, gFailures = 0;
 bool gInput = false;
 bool gStun = false;
+bool gViews = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -1270,7 +1275,8 @@ void testRemotePolicy() {
           "net.mode#1", "setup.host", "setup.use", "general.autostart", "general.tray", "general.folder",
           "general.name", "about.logs", "req.accept", "req.reject", "req.control", "req.trust", "ind.p.control",
           "ind.p.files", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
-          "browse.download", "something.new"})
+          "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
+          "attach.3.open", "sec.share.choose", "sec.default.shared", "req.shared", "ind.p.shared", "something.new"})
         CHECK(!ui::remoteMayUse(id));
 }
 
@@ -1402,6 +1408,262 @@ void testRemoteControlSession() {
     CHECK(waitFor([] { return !input::remoteControlActive(); }, 5000));
 }
 
+// ---------------------------------------------------------------- shared folder and chat files
+
+void testSharedFolderAndChat() {
+    auto pair = Pair::create(L"share");
+    REQUIRE(pair->online());
+    const fs::path root = tempRoot() / L"share" / L"world";
+    const fs::path shared = root / L"shared", outside = root / L"outside";
+    fs::create_directories(shared / L"sub");
+    fs::create_directories(outside);
+    auto write = [](const fs::path& p, const std::string& text) { return writeFileAtomic(p, text.data(), text.size()); };
+    auto text = [](const fs::path& p) {
+        const auto raw = readFile(p);
+        return raw ? std::string(raw->begin(), raw->end()) : std::string("<missing>");
+    };
+    write(shared / L"a.txt", "alpha");
+    write(shared / L"sub" / L"b.txt", "beta");
+    write(outside / L"secret.txt", "secret");
+    // a junction inside the shared folder that points out of it
+    std::wstring command = L"cmd.exe /d /c mklink /J \"" + (shared / L"door").native() + L"\" \"" +
+                           outside.native() + L"\" >nul";
+    STARTUPINFOW startup{sizeof startup};
+    PROCESS_INFORMATION process{};
+    REQUIRE(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                           &startup, &process));
+    WaitForSingleObject(process.hProcess, 10000);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    REQUIRE(fs::exists(shared / L"door" / L"secret.txt"));
+
+    // what may be shared at all
+    const fs::path own = pair->host->config().directory();
+    CHECK(files::shareableFolder(shared, own));
+    for (const fs::path& refused : {fs::path(L"C:\\"), knownFolder(FOLDERID_Windows),
+                                    knownFolder(FOLDERID_RoamingAppData), knownFolder(FOLDERID_Profile), own,
+                                    own.parent_path(), fs::path(L"\\\\server\\share"), shared / L"a.txt", fs::path()})
+        CHECK(!files::shareableFolder(refused, own));
+    CHECK(files::resolveShared(shared, "share:sub/b.txt").has_value());
+    for (const char* escape : {"share:..", "share:../outside/secret.txt", "share:door", "share:door/secret.txt",
+                               "share:C:/Windows", "share:sub/../../outside", "sub/b.txt"})
+        CHECK(!files::resolveShared(shared, escape).has_value());
+
+    pair->host->config().update([&](Settings& s) {
+        s.codeSkipsApproval = true;
+        s.sharedFolder = pathUtf8(shared);
+        s.defaultPermissions = {true, false, false, false, false, true};
+    });
+    auto session = pair->connect(AuthMethod::Code, pair->host->temporaryCode());
+    REQUIRE(session != nullptr);
+    REQUIRE(waitState(session, ViewerState::Active));
+    CHECK(session->snapshot().permissions.shared && !session->snapshot().permissions.files);
+    REQUIRE(waitFor([&] { return session->transfers() != nullptr; }, 3000));
+    auto manager = session->transfers();
+    const fs::path got = tempRoot() / L"share" / L"viewer-downloads";
+    const fs::path hostGot = tempRoot() / L"share" / L"host-downloads";
+
+    auto open = [&](const std::string& path) {
+        manager->browse(path);
+        Sleep(60);
+        const bool answered = waitFor([&] {
+            const auto l = manager->listing();
+            return l.failed || !l.entries.empty() || l.path == path;
+        }, 3000);
+        Sleep(200);
+        return answered ? manager->listing() : files::RemoteListing{};
+    };
+    auto names = [](const files::RemoteListing& l) {
+        std::set<std::string> out;
+        for (const auto& e : l.entries) out.insert(e.name + "|" + e.path);
+        return out;
+    };
+    auto top = open("");
+    CHECK(top.top && top.path == "share:" && !top.failed);
+    CHECK((names(top) == std::set<std::string>{"a.txt|share:a.txt", "sub|share:sub"}));  // no junction
+    auto inner = open("share:sub");
+    CHECK(inner.parent == "share:" && (names(inner) == std::set<std::string>{"b.txt|share:sub/b.txt"}));
+    for (const std::string& escape : {std::string("share:.."), std::string("share:door"), pathUtf8(outside),
+                                      std::string("C:\\"), std::string("share:../outside")}) {
+        const auto l = open(escape);
+        CHECK(l.failed && l.entries.empty());
+    }
+
+    manager->download({"share:a.txt", "share:sub"});
+    CHECK(waitFor([&] { return text(got / L"a.txt") == "alpha" && text(got / L"sub" / L"b.txt") == "beta"; }, 8000));
+    manager->download({pathUtf8(outside / L"secret.txt"), "share:door/secret.txt", "share:../outside/secret.txt",
+                       "share:door"});
+    Sleep(1500);
+    CHECK(!fs::exists(got / L"secret.txt") && !fs::exists(got / L"door"));
+
+    const fs::path mine = root / L"upload.txt";
+    write(mine, "from the viewer");
+    manager->sendPaths({mine});
+    CHECK(waitFor([&] { return text(shared / L"upload.txt") == "from the viewer"; }, 8000));
+    manager->sendPaths({mine}, false, "share:sub");
+    CHECK(waitFor([&] { return text(shared / L"sub" / L"upload.txt") == "from the viewer"; }, 8000));
+    for (const char* escape : {"share:door", "share:..", "share:../outside", "share:nowhere"})
+        manager->sendPaths({mine}, false, escape);
+    Sleep(1500);
+    CHECK(!fs::exists(outside / L"upload.txt") && !fs::exists(root / L"outside (2)"));
+    CHECK(!fs::exists(hostGot / L"upload.txt"));
+
+    // chat attachments need no permission on files, and land in the Chat folder only
+    Bitmap picture;
+    picture.width = picture.height = 24;
+    picture.bgra.assign(24 * 24 * 4, 200);
+    const Bytes png = encodePng(picture);
+    const fs::path photo = root / L"photo.png";
+    writeFileAtomic(photo, png.data(), png.size());
+    pair->host->hostSession()->setPermissions({true, false, false, false, false, false});
+    CHECK(waitFor([&] { return !session->snapshot().permissions.shared; }, 5000));
+    CHECK(open("").failed);
+    manager->sendPaths({mine});
+    CHECK(session->sendChatFile(photo));
+    auto hostSession = pair->host->hostSession();
+    CHECK(waitFor([&] { return fs::exists(hostGot / L"Chat" / L"photo.png"); }, 8000));
+    CHECK(readFile(hostGot / L"Chat" / L"photo.png") == png);
+    CHECK(waitFor([&] { return hostSession->chat().size() == 1 && hostSession->unreadChat() == 1; }, 3000));
+    CHECK(session->chat().size() == 1 && session->chat()[0].file != 0);
+    CHECK(session->sendChatFile(mine));  // not a picture: waits for the owner
+    CHECK(waitFor([&] { return hostSession->chat().size() == 2; }, 5000));
+    Sleep(800);
+    CHECK(!fs::exists(hostGot / L"Chat" / L"upload.txt"));
+    if (hostSession->chat().size() == 2) {
+        const auto offered = hostSession->chat()[1];
+        CHECK(offered.text == "upload.txt" && !offered.mine);
+        hostSession->transfers()->respond(offered.file, true);
+        CHECK(waitFor([&] { return text(hostGot / L"Chat" / L"upload.txt") == "from the viewer"; }, 8000));
+    }
+    CHECK(hostSession->sendChatFile(photo));
+    CHECK(waitFor([&] { return fs::exists(got / L"Chat" / L"photo.png"); }, 8000));
+    CHECK(!session->sendChatFile(shared));  // folders are not attachments
+    CHECK(!fs::exists(shared / L"photo.png"));
+
+    // with access to everything, the shared folder is one more place to go
+    pair->host->hostSession()->setPermissions({true, false, false, true, false, true});
+    CHECK(waitFor([&] { return session->snapshot().permissions.files; }, 5000));
+    top = open("");
+    CHECK(!top.entries.empty() && top.entries[0].path == "share:");
+    CHECK(!open("share:").top);
+    CHECK(!open(pathUtf8(outside)).failed);
+    manager->download({pathUtf8(outside / L"secret.txt")});
+    CHECK(waitFor([&] { return text(got / L"secret.txt") == "secret"; }, 8000));
+    manager->sendPaths({mine});
+    CHECK(waitFor([&] { return text(hostGot / L"upload.txt") == "from the viewer"; }, 8000));
+    session->disconnect();
+    CHECK(waitNoHost(*pair->host));
+    // remove the junction itself, never what it points to
+    RemoveDirectoryW((shared / L"door").c_str());
+    CHECK(fs::exists(outside / L"secret.txt"));
+}
+
+// The chat with attachments, drawn by the real panel in windows placed outside every
+// monitor and saved as pictures, to check the layout without putting anything on screen.
+class ChatWindow : public ui::Window {
+public:
+    std::shared_ptr<SessionBase> session;
+    ui::ChatPanel panel;
+
+protected:
+    void draw(ui::Ui& u) override {
+        panel.draw(u, ui::Rect{0, 0, clientRect().w, clientRect().h}.inset(14), session, hwnd_);
+    }
+};
+
+bool saveWindow(HWND window, const fs::path& file) {
+    RECT r{};
+    GetClientRect(window, &r);
+    const int w = r.right, h = r.bottom;
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(dc, dib);
+    const bool ok = PrintWindow(window, dc, PW_CLIENTONLY | 2 /* PW_RENDERFULLCONTENT */) != 0;
+    GdiFlush();
+    Bitmap image;
+    image.width = w;
+    image.height = h;
+    image.bgra.assign(static_cast<uint8_t*>(bits), static_cast<uint8_t*>(bits) + static_cast<size_t>(w) * h * 4);
+    for (size_t i = 3; i < image.bgra.size(); i += 4) image.bgra[i] = 255;
+    SelectObject(dc, old);
+    DeleteObject(dib);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    const Bytes png = encodePng(image);
+    return ok && writeFileAtomic(file, png.data(), png.size());
+}
+
+void testChatView() {
+    if (!gViews) {
+        std::printf("    skipped (run with --views)\n");
+        return;
+    }
+    auto pair = Pair::create(L"view");
+    REQUIRE(pair->online());
+    pair->host->config().update([](Settings& s) { s.codeSkipsApproval = true; });
+    auto session = pair->connect(AuthMethod::Code, pair->host->temporaryCode());
+    REQUIRE(session != nullptr);
+    REQUIRE(waitState(session, ViewerState::Active));
+    REQUIRE(waitFor([&] { return session->transfers() != nullptr; }, 3000));
+    auto host = pair->host->hostSession();
+    Bitmap picture;
+    picture.width = 640;
+    picture.height = 360;
+    picture.bgra.resize(640 * 360 * 4);
+    for (int y = 0; y < 360; ++y)
+        for (int x = 0; x < 640; ++x) {
+            uint8_t* p = &picture.bgra[(static_cast<size_t>(y) * 640 + x) * 4];
+            p[0] = static_cast<uint8_t>(x * 255 / 640);
+            p[1] = static_cast<uint8_t>(y * 255 / 360);
+            p[2] = ((x / 80 + y / 60) % 2) ? 230 : 60;
+            p[3] = 255;
+        }
+    const Bytes png = encodePng(picture);
+    const fs::path photo = tempRoot() / L"view" / L"schermata di prova.png";
+    const fs::path document = tempRoot() / L"view" / L"appunti della riunione.pdf";
+    writeFileAtomic(photo, png.data(), png.size());
+    writeFileAtomic(document, "pdf", 3);
+    session->sendChat("Ciao, ti mando una schermata");
+    CHECK(session->sendChatFile(photo));
+    Sleep(600);
+    CHECK(session->sendChatFile(document));
+    CHECK(waitFor([&] { return host->chat().size() == 3; }, 6000));
+    Sleep(800);
+    ui::GfxCore::get();
+    auto shot = [&](std::shared_ptr<SessionBase> who, const wchar_t* name) {
+        ChatWindow window;
+        window.session = std::move(who);
+        ui::WindowOptions o;
+        o.width = 360;
+        o.height = 620;
+        o.toolWindow = true;
+        o.noActivate = true;
+        REQUIRE(window.create(o));
+        SetWindowPos(window.hwnd(), nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        window.show(false);
+        const uint64_t end = steadyMs() + 900;
+        while (steadyMs() < end) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            Sleep(10);
+        }
+        CHECK(saveWindow(window.hwnd(), tempRoot() / name));
+        std::printf("    view: %s\n", pathUtf8(tempRoot() / name).c_str());
+        window.destroy();
+    };
+    shot(host, L"chat-host.png");
+    shot(session, L"chat-viewer.png");
+    session->disconnect();
+    CHECK(waitNoHost(*pair->host));
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -1479,6 +1741,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::wstring a = argv[i];
         if (a == L"--input") gInput = true;
         else if (a == L"--stun") gStun = true;
+        else if (a == L"--views") gViews = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }
@@ -1507,6 +1770,8 @@ int wmain(int argc, wchar_t** argv) {
         {"remote-policy", testRemotePolicy},
         {"remote-window", testRemoteWindow},
         {"remote-control-session", testRemoteControlSession},
+        {"share-and-chat", testSharedFolderAndChat},
+        {"chat-view", testChatView},
         {"performance", testPerformance},
     };
     int run = 0;

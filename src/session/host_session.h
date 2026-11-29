@@ -81,6 +81,7 @@ private:
     std::atomic<bool> inputAllowed_{false};
     std::atomic<bool> filesAllowed_{false};
     std::atomic<bool> clipboardAllowed_{false};
+    std::atomic<bool> sharedAllowed_{false};
     std::unique_ptr<video::HostPipeline> video_;
     std::unique_ptr<audio::AudioSender> audio_;
     input::InputInjector injector_;
@@ -94,6 +95,7 @@ private:
     // present while the viewer may use mouse and keyboard; guarded by inputGate_
     std::unique_ptr<input::RemoteControlScope> control_;
     void trackRemoteControl(bool controlled);
+    Permissions announced(Permissions permissions) const;
 };
 
 }  // namespace fd

@@ -9,6 +9,7 @@
 
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "files/share.h"
 
 namespace fd::files {
 namespace {
@@ -99,10 +100,18 @@ RemoteListing TransferManager::listing() const {
     return listing_;
 }
 
-void TransferManager::sendPaths(const std::vector<fs::path>& paths, bool requested) {
-    if (!hooks_.allowed() || paths.empty()) return;
+bool TransferManager::permitted(const fs::path& share) const {
+    if (!host_) return hooks_.allowed();
+    // outside the shared folder the host needs the permission on the whole file system
+    return share.empty() ? hooks_.fullAccess() : hooks_.sharedRoot() == share;
+}
+
+void TransferManager::sendPaths(const std::vector<fs::path>& paths, bool requested, const std::string& destination,
+                                const fs::path& source) {
+    if (!permitted(source) || paths.empty()) return;
     auto job = std::make_shared<Outgoing>();
     job->requested = requested;
+    job->source = source;
     job->info.outgoing = true;
     std::error_code ec;
     auto add = [&](const fs::path& p, const std::string& relative, bool directory) {
@@ -159,6 +168,7 @@ void TransferManager::sendPaths(const std::vector<fs::path>& paths, bool request
         Json list = Json::array();
         for (const auto& f : job->files) list.push_back({{"p", f.relative}, {"s", f.size}, {"d", f.directory}});
         Json offer = {{"op", "offer"}, {"tid", job->info.id}, {"files", std::move(list)}, {"pull", requested}};
+        if (!destination.empty()) offer["dest"] = destination;
         const std::string text = offer.dump(-1, ' ', false, Json::error_handler_t::replace);
         if (text.size() > 7 * 1024 * 1024) {
             std::lock_guard lock(mutex_);
@@ -169,6 +179,69 @@ void TransferManager::sendPaths(const std::vector<fs::path>& paths, bool request
         }
     }
     notify();
+}
+
+uint32_t TransferManager::sendChatFile(const fs::path& file) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) return 0;
+    const uint64_t size = fs::file_size(file, ec);
+    if (ec || size > kMaxChatFile) return 0;
+    auto job = std::make_shared<Outgoing>();
+    job->chat = job->info.chat = true;
+    job->info.outgoing = true;
+    job->info.label = pathUtf8(file.filename());
+    job->info.files = 1;
+    job->info.total = size;
+    job->info.file = file;
+    job->info.state = TransferState::Offered;
+    job->files.push_back({file, job->info.label, size, false});
+    {
+        std::lock_guard lock(mutex_);
+        job->info.id = nextId_++;
+        outgoing_[job->info.id] = job;
+    }
+    sendJson({{"op", "offer"},
+              {"tid", job->info.id},
+              {"files", Json::array({{{"p", job->info.label}, {"s", size}, {"d", false}}})},
+              {"chat", true}});
+    notify();
+    return job->info.id;
+}
+
+void TransferManager::onChatOffer(const Json& j) {
+    const uint32_t tid = j.value("tid", 0u);
+    auto reject = [&](const char* reason) { sendJson({{"op", "reject"}, {"tid", tid}, {"error", reason}}); };
+    const Json files = j.value("files", Json::array());
+    if (!files.is_array() || files.size() != 1 || files[0].value("d", false)) return reject("invalid");
+    const std::string name = files[0].value("p", "");
+    const uint64_t size = files[0].value("s", 0ull);
+    auto in = std::make_unique<Incoming>();
+    in->chat = in->info.chat = true;
+    in->base = hooks_.downloadDir() / L"Chat";
+    // a bare file name: no folders
+    if (name.find_first_of("/\\") != std::string::npos || !safeJoin(in->base, name) || size > kMaxChatFile)
+        return reject("invalid");
+    in->info.id = tid;
+    in->info.label = name;
+    in->info.files = 1;
+    in->info.total = size;
+    in->files.push_back({name, {}, {}, size, 0, false, false});
+    bool automatic = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (incoming_.contains(tid) || incoming_.size() > 200) return reject("invalid");
+        if (isPicture(utf8Path(name)) && size <= kMaxChatPicture && autoPictures_ < 60) {
+            ++autoPictures_;
+            automatic = true;
+        }
+        in->info.state = TransferState::Offered;
+        incoming_[tid] = std::move(in);
+    }
+    if (hooks_.chatFile) hooks_.chatFile(tid, name, size);
+    if (automatic)
+        respond(tid, true);
+    else
+        notify();
 }
 
 void TransferManager::cancel(uint32_t id) {
@@ -216,13 +289,13 @@ void TransferManager::abortAll(const std::string& reason) {
                    s == TransferState::Verifying;
         };
         for (auto& [_, o] : outgoing_)
-            if (live(o->info.state)) {
+            if (live(o->info.state) && !(reason == "denied" && o->chat)) {
                 o->cancelled = true;
                 o->info.state = TransferState::Failed;
                 o->info.error = reason;
             }
         for (auto& [_, in] : incoming_)
-            if (live(in->info.state)) {
+            if (live(in->info.state) && !(reason == "denied" && in->chat)) {
                 closeFile(*in, true);
                 in->info.state = TransferState::Failed;
                 in->info.error = reason;
@@ -273,13 +346,18 @@ void TransferManager::transmit(const std::shared_ptr<Outgoing>& job) {
         HANDLE h = CreateFileW(f.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         if (h == INVALID_HANDLE_VALUE) return fail("read");
+        // checked on the open file itself, so nothing can be swapped in between
+        if (!job->source.empty() && !handleInside(h, job->source)) {
+            CloseHandle(h);
+            return fail("denied");
+        }
         crypto::Sha256 hash;
         uint64_t offset = 0;
         bool ok = true;
         while (offset < f.size) {
             // flow control: wait until the channel drains
             while (hooks_.buffered() > kBufferLimit && !job->cancelled && !stop_) Sleep(2);
-            if (job->cancelled || stop_ || !hooks_.allowed()) {
+            if (job->cancelled || stop_ || (!job->chat && !permitted(job->source))) {
                 CloseHandle(h);
                 if (!job->cancelled && !stop_) fail("denied");
                 return;
@@ -337,7 +415,10 @@ void TransferManager::onJson(const Json& j) {
     const std::string op = j.value("op", "");
     const uint32_t tid = j.value("tid", 0u);
     if (op == "offer") {
-        onOffer(j);
+        if (j.value("chat", false))
+            onChatOffer(j);
+        else
+            onOffer(j);
     } else if (op == "accept" || op == "reject") {
         {
             std::lock_guard lock(mutex_);
@@ -387,6 +468,8 @@ void TransferManager::onJson(const Json& j) {
             closeFile(t, true);
             t.handle = CreateFileW(f.partPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
             if (t.handle == INVALID_HANDLE_VALUE) return failIncoming(t, "write", true);
+            t.open = static_cast<int>(index);
+            if (!t.share.empty() && !handleInside(t.handle, t.share)) return failIncoming(t, "denied", true);
             t.hash = std::make_shared<crypto::Sha256>();
             t.open = static_cast<int>(index);
         }
@@ -397,6 +480,7 @@ void TransferManager::onJson(const Json& j) {
             const fs::path target = uniquePath(f.finalPath);
             if (MoveFileW(f.partPath.c_str(), target.c_str())) {
                 f.done = true;
+                if (t.info.file.empty()) t.info.file = target;
                 // mark of the web: Windows treats the file as coming from another computer
                 static constexpr char zone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
                 std::wstring ads = target.native() + L":Zone.Identifier";
@@ -447,6 +531,7 @@ void TransferManager::onJson(const Json& j) {
             if (j.value("req", 0u) != listing_.request) return;
             listing_.path = j.value("path", "");
             listing_.parent = j.value("parent", "");
+            listing_.top = j.value("top", listing_.path.empty());
             listing_.truncated = j.value("truncated", false);
             listing_.failed = j.value("failed", false);
             listing_.entries.clear();
@@ -459,13 +544,31 @@ void TransferManager::onJson(const Json& j) {
         notify();
     } else if (op == "pull" && host_) {
         if (!hooks_.allowed()) return;
-        std::vector<fs::path> paths;
+        const fs::path share = hooks_.sharedRoot();
+        const bool shareUsable = !share.empty() && hooks_.shareable(share);
+        std::vector<fs::path> anywhere, inShare;
         for (const Json& p : j.value("paths", Json::array())) {
-            if (!p.is_string() || paths.size() >= 256) continue;
-            const fs::path path = utf8Path(p.get<std::string>());
-            if (onLocalDrive(path)) paths.push_back(path);
+            if (!p.is_string() || anywhere.size() + inShare.size() >= 256) continue;
+            const std::string text = p.get<std::string>();
+            if (isSharedPath(text)) {
+                if (!shareUsable) continue;
+                if (const auto path = resolveShared(share, text)) {
+                    // the folder itself is sent as its content
+                    if (text.size() == kShareScheme.size()) {
+                        std::error_code ec;
+                        for (const auto& e : fs::directory_iterator(*path, ec))
+                            if (inShare.size() < 256 && pathInside(e.path(), share)) inShare.push_back(e.path());
+                    } else {
+                        inShare.push_back(*path);
+                    }
+                }
+            } else {
+                const fs::path path = utf8Path(text);
+                if (hooks_.fullAccess() && onLocalDrive(path)) anywhere.push_back(path);
+            }
         }
-        sendPaths(paths, true);
+        sendPaths(anywhere, true);
+        if (!inShare.empty()) sendPaths(inShare, true, {}, share);
     }
 }
 
@@ -477,7 +580,20 @@ void TransferManager::onOffer(const Json& j) {
     if (!files.is_array() || files.empty() || files.size() > kMaxItems) return reject("invalid");
     auto in = std::make_unique<Incoming>();
     in->info.id = tid;
-    const fs::path base = hooks_.downloadDir();
+    const std::string destination = j.value("dest", "");
+    if (host_ && (!destination.empty() || !hooks_.fullAccess())) {
+        // into the shared folder: the one asked for, or its top level
+        const fs::path share = hooks_.sharedRoot();
+        if (share.empty() || !hooks_.shareable(share)) return reject("denied");
+        const auto folder = resolveShared(share, destination.empty() ? std::string(kShareScheme) : destination);
+        std::error_code ec;
+        if (!folder || !fs::is_directory(*folder, ec)) return reject("denied");
+        in->base = *folder;
+        in->share = share;
+    } else {
+        in->base = hooks_.downloadDir();
+    }
+    const fs::path base = in->base;
     for (const Json& f : files) {
         TargetFile t;
         t.relative = f.value("p", "");
@@ -515,7 +631,7 @@ void TransferManager::respond(uint32_t id, bool accept) {
         auto it = incoming_.find(id);
         if (it == incoming_.end() || it->second->info.state != TransferState::Offered) return;
         Incoming& in = *it->second;
-        if (!accept || !hooks_.allowed()) {
+        if (!accept || (!in.chat && !permitted(in.share))) {
             in.info.state = TransferState::Cancelled;
             error = "denied";
         } else {
@@ -532,7 +648,7 @@ void TransferManager::respond(uint32_t id, bool accept) {
 
 // Called with mutex_ held: prepares folders and decides final names.
 void TransferManager::startIncoming(Incoming& in) {
-    const fs::path base = hooks_.downloadDir();
+    const fs::path base = in.base;
     std::error_code ec;
     fs::create_directories(base, ec);
     const auto space = fs::space(base, ec);
@@ -565,7 +681,19 @@ void TransferManager::startIncoming(Incoming& in) {
         f.finalPath = *target;
         f.partPath = *target;
         f.partPath += L"." + std::to_wstring(in.info.id) + L".fdpart";
-        fs::create_directories(f.directory ? f.finalPath : f.finalPath.parent_path(), ec);
+        const fs::path folder = f.directory ? f.finalPath : f.finalPath.parent_path();
+        if (!in.share.empty()) {
+            // a junction already inside the shared folder must not lead the files outside:
+            // look at the deepest folder that exists before creating anything below it
+            fs::path existing = folder;
+            while (!fs::exists(existing, ec) && existing.has_relative_path()) existing = existing.parent_path();
+            if (!pathInside(existing, in.share)) {
+                in.info.state = TransferState::Failed;
+                in.info.error = "denied";
+                return;
+            }
+        }
+        fs::create_directories(folder, ec);
         if (ec) {
             in.info.state = TransferState::Failed;
             in.info.error = "write";
@@ -603,7 +731,7 @@ void TransferManager::onData(const uint8_t* data, size_t size) {
         auto it = incoming_.find(h.transfer);
         if (it == incoming_.end() || it->second->info.state != TransferState::Active) return;
         Incoming& in = *it->second;
-        if (!hooks_.allowed()) return failIncoming(in, "denied", true);
+        if (!in.chat && !permitted(in.share)) return failIncoming(in, "denied", true);
         if (h.file >= in.files.size()) return failIncoming(in, "invalid", true);
         TargetFile& f = in.files[h.file];
         if (f.directory || f.done || h.offset != f.received || n > f.size - f.received)
@@ -614,8 +742,9 @@ void TransferManager::onData(const uint8_t* data, size_t size) {
             in.handle = CreateFileW(f.partPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
             if (in.handle == INVALID_HANDLE_VALUE) return failIncoming(in, "write", true);
-            in.hash = std::make_shared<crypto::Sha256>();
             in.open = static_cast<int>(h.file);
+            if (!in.share.empty() && !handleInside(in.handle, in.share)) return failIncoming(in, "denied", true);
+            in.hash = std::make_shared<crypto::Sha256>();
         }
         DWORD written = 0;
         if (!WriteFile(in.handle, data + sizeof h, static_cast<DWORD>(n), &written, nullptr) || written != n)
@@ -639,17 +768,27 @@ void TransferManager::browse(const std::string& path) {
 
 void TransferManager::download(const std::vector<std::string>& remotePaths) {
     if (remotePaths.empty() || !hooks_.allowed()) return;
-    {
-        std::lock_guard lock(mutex_);
-        ++expectedPulls_;
+    std::vector<std::string> kinds[2];
+    for (const auto& p : remotePaths) kinds[isSharedPath(p) ? 1 : 0].push_back(p);
+    for (const auto& paths : kinds) {
+        if (paths.empty()) continue;
+        {
+            std::lock_guard lock(mutex_);
+            ++expectedPulls_;
+        }
+        sendJson({{"op", "pull"}, {"paths", paths}});
     }
-    sendJson({{"op", "pull"}, {"paths", remotePaths}});
 }
 
 void TransferManager::list(uint32_t request, const std::string& path) {
     Json entries = Json::array();
     Json reply = {{"op", "ls_r"}, {"req", request}, {"path", path}, {"parent", ""}};
-    if (!hooks_.allowed()) {
+    const bool full = hooks_.fullAccess();
+    fs::path share = hooks_.sharedRoot();
+    if (!share.empty() && !hooks_.shareable(share)) share.clear();
+    // without access to everything, the top level is the shared folder
+    const bool inShare = isSharedPath(path) || (!full && path.empty());
+    if (!hooks_.allowed() || (inShare && share.empty()) || (!inShare && !full)) {
         reply["failed"] = true;
         reply["entries"] = entries;
         return sendJson(reply);
@@ -657,7 +796,8 @@ void TransferManager::list(uint32_t request, const std::string& path) {
     auto add = [&](const std::string& name, const fs::path& p, bool dir, uint64_t size) {
         entries.push_back({{"n", name}, {"p", pathUtf8(p)}, {"d", dir}, {"s", size}});
     };
-    if (path.empty()) {
+    if (path.empty() && !inShare) {
+        if (!share.empty()) add("Shared folder", fs::path(std::string(kShareScheme)), true, 0);
         for (const GUID* id : {&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Pictures}) {
             const fs::path p = knownFolder(*id);
             if (p.empty()) continue;
@@ -670,12 +810,26 @@ void TransferManager::list(uint32_t request, const std::string& path) {
         const DWORD n = GetLogicalDriveStringsW(511, drives);
         for (const wchar_t* d = drives; n && n < 511 && *d; d += wcslen(d) + 1) add(narrow(d), d, true, 0);
     } else {
-        const fs::path dir = utf8Path(path);
+        const std::string asked = path.empty() ? std::string(kShareScheme) : path;
+        fs::path dir;
+        if (inShare) {
+            if (const auto resolved = resolveShared(share, asked)) dir = *resolved;
+            reply["path"] = asked;
+            reply["top"] = !full && asked.size() == kShareScheme.size();
+        } else {
+            dir = utf8Path(path);
+        }
         std::error_code ec;
-        if (!onLocalDrive(dir) || !fs::is_directory(dir, ec)) {
+        if (dir.empty() || (!inShare && !onLocalDrive(dir)) || !fs::is_directory(dir, ec)) {
             reply["failed"] = true;
         } else {
-            if (dir != dir.root_path()) reply["parent"] = pathUtf8(dir.parent_path());
+            if (inShare) {
+                const size_t slash = asked.find_last_of('/');
+                if (asked.size() > kShareScheme.size())
+                    reply["parent"] = slash == std::string::npos ? std::string(kShareScheme) : asked.substr(0, slash);
+            } else if (dir != dir.root_path()) {
+                reply["parent"] = pathUtf8(dir.parent_path());
+            }
             struct Item {
                 std::wstring name;
                 bool dir;
@@ -690,6 +844,8 @@ void TransferManager::list(uint32_t request, const std::string& path) {
                 do {
                     const std::wstring name = fd.cFileName;
                     if (name == L"." || name == L".." || (fd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM)) continue;
+                    // links could point out of the shared folder: they are not offered
+                    if (inShare && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
                     items.push_back({name, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
                                      (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow});
                 } while (items.size() < 20000 && FindNextFileW(h, &fd));
@@ -703,7 +859,15 @@ void TransferManager::list(uint32_t request, const std::string& path) {
                 items.resize(kMaxListing);
                 reply["truncated"] = true;
             }
-            for (const auto& i : items) add(narrow(i.name), dir / i.name, i.dir, i.size);
+            for (const auto& i : items) {
+                if (!inShare) {
+                    add(narrow(i.name), dir / i.name, i.dir, i.size);
+                    continue;
+                }
+                const std::string below = asked.size() > kShareScheme.size() ? asked + "/" : asked;
+                entries.push_back(
+                    {{"n", narrow(i.name)}, {"p", below + narrow(i.name)}, {"d", i.dir}, {"s", i.size}});
+            }
         }
     }
     reply["entries"] = std::move(entries);
