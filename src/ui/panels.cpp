@@ -188,13 +188,13 @@ std::vector<std::wstring> FilesPanel::droppedFiles(HDROP drop) {
 }
 
 std::string FilesPanel::uploadTarget(const files::TransferManager& manager) const {
-    if (tab_ != 1) return {};
+    if (tab_ != kShared) return {};
     const std::string path = manager.listing().path;
     return files::isSharedPath(path) ? path : std::string();
 }
 
 void FilesPanel::draw(Ui& ui, const Rect& area, const std::shared_ptr<SessionBase>& session, bool allowed,
-                      bool full, HWND owner) {
+                      bool full, bool shared, HWND owner) {
     Canvas& c = ui.c;
     auto manager = session->transfers();
     Rect body = area;
@@ -206,18 +206,29 @@ void FilesPanel::draw(Ui& ui, const Rect& area, const std::shared_ptr<SessionBas
         return;
     }
     if (viewer_) {
-        const int tab = ui.segmented("files.tab", body.takeTop(38, 10),
-                                     {tr(L"Trasferimenti", L"Transfers"),
-                                      full ? tr(L"PC remoto", L"Remote PC") : tr(L"Cartella condivisa", L"Shared folder")},
-                                     tab_);
-        if (tab != tab_) {
-            tab_ = tab;
+        std::vector<int> tabs{kTransfers};
+        std::vector<std::wstring> labels{tr(L"Trasferimenti", L"Transfers")};
+        if (full) {
+            tabs.push_back(kComputer);
+            labels.push_back(tr(L"PC remoto", L"Remote PC"));
+        }
+        if (shared) {
+            tabs.push_back(kShared);
+            labels.push_back(tr(L"Condivisa", L"Shared"));
+        }
+        // a permission taken away closes its tab
+        const auto found = std::find(tabs.begin(), tabs.end(), tab_);
+        const int current = found == tabs.end() ? 0 : static_cast<int>(found - tabs.begin());
+        if (found == tabs.end()) tab_ = kTransfers;
+        const int chosen = ui.segmented("files.tab", body.takeTop(38, 10), labels, current);
+        if (chosen != current) {
+            tab_ = tabs[chosen];
             selected_.clear();
-            if (tab_ == 1) manager->browse(browsing_);
+            if (tab_ != kTransfers) manager->browse(tab_ == kShared ? sharePath_ : browsing_);
             InvalidateRect(ui.window, nullptr, FALSE);
         }
     }
-    if (tab_ == 1) {
+    if (tab_ != kTransfers) {
         browser(ui, body, manager, owner);
         return;
     }
@@ -340,19 +351,28 @@ void FilesPanel::transfers(Ui& ui, Rect area, files::TransferManager& manager, b
 void FilesPanel::browser(Ui& ui, Rect area, const std::shared_ptr<files::TransferManager>& shared, HWND owner) {
     files::TransferManager& manager = *shared;
     Canvas& c = ui.c;
-    const files::RemoteListing listing = manager.listing();
+    const bool sharedTab = tab_ == kShared;
+    std::string& here = sharedTab ? sharePath_ : browsing_;
+    files::RemoteListing listing = manager.listing();
+    // the answer for the other tab may still be on screen while this one is on its way
+    if (files::isSharedPath(listing.path) != sharedTab) {
+        listing = {};
+        listing.path = here;
+    }
+    // the shared folder has its own tab: it is not repeated among the computer's folders
+    std::erase_if(listing.entries, [&](const auto& e) { return !sharedTab && e.path == files::kShareScheme; });
     Rect head = area.takeTop(34, 8);
     const bool atRoot = listing.path.empty();
     auto open = [&](const std::string& path) {
-        browsing_ = path;
+        here = path;
         selected_.clear();
         manager.browse(path);
     };
     if (ui.iconButton("browse.up", head.takeLeft(34, 8), icon::kArrowLeft, tr(L"Indietro", L"Back"),
-                      ButtonKind::Ghost, !listing.top))
+                      ButtonKind::Ghost, sharedTab ? here.size() > files::kShareScheme.size() : !listing.top))
         open(listing.parent);
     if (ui.iconButton("browse.reload", head.takeRight(34, 8), icon::kRefresh, tr(L"Aggiorna", L"Refresh")))
-        manager.browse(browsing_);
+        manager.browse(here);
     const bool inShare = files::isSharedPath(listing.path);
     std::wstring where = atRoot ? tr(L"Computer remoto", L"Remote computer") : widen(listing.path);
     if (inShare) {
@@ -393,8 +413,8 @@ void FilesPanel::browser(Ui& ui, Rect area, const std::shared_ptr<files::Transfe
             InvalidateRect(ui.window, nullptr, FALSE);
         } else if (clicked) {
             const std::string path = e.path;
-            ui.defer([this, path, &manager] {
-                browsing_ = path;
+            ui.defer([this, path, &manager, sharedTab] {
+                (sharedTab ? sharePath_ : browsing_) = path;
                 selected_.clear();
                 manager.browse(path);
             });
@@ -402,9 +422,7 @@ void FilesPanel::browser(Ui& ui, Rect area, const std::shared_ptr<files::Transfe
         c.path(e.directory ? icon::kFolder : icon::kFile, {parts.x, row.cy() - 8, 16, 16},
                e.directory ? Color(kBlue) : kTextSoft, 1.5f);
         const float sizeW = e.directory ? 0.0f : 70.0f;
-        const std::wstring shown = e.path == files::kShareScheme ? std::wstring(tr(L"Cartella condivisa", L"Shared folder"))
-                                                                 : widen(e.name);
-        c.text(shown, {parts.x + 24, row.y, parts.w - 24 - sizeW, row.h}, {13, Weight::Regular});
+        c.text(widen(e.name), {parts.x + 24, row.y, parts.w - 24 - sizeW, row.h}, {13, Weight::Regular});
         if (!e.directory)
             c.text(formatBytes(static_cast<double>(e.size)), {parts.right() - sizeW, row.y, sizeW - 4, row.h},
                    {11.5f, Weight::Light, kTextDim, Align::End});
@@ -430,7 +448,7 @@ void FilesPanel::browser(Ui& ui, Rect area, const std::shared_ptr<files::Transfe
                 if (!m || picked.empty()) return;
                 std::vector<fs::path> paths(picked.begin(), picked.end());
                 std::thread([m, paths, folder] { m->sendPaths(paths, false, folder); }).detach();
-                tab_ = 0;  // show the progress
+                tab_ = kTransfers;  // show the progress
                 InvalidateRect(owner, nullptr, FALSE);
             });
         }
@@ -438,7 +456,7 @@ void FilesPanel::browser(Ui& ui, Rect area, const std::shared_ptr<files::Transfe
     if (ui.button("browse.download", action, text, ButtonKind::Primary, icon::kDownload, !selected_.empty())) {
         manager.download({selected_.begin(), selected_.end()});
         selected_.clear();
-        tab_ = 0;
+        tab_ = kTransfers;
         InvalidateRect(ui.window, nullptr, FALSE);
     }
 }

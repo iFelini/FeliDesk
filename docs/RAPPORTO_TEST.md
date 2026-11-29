@@ -1,4 +1,13 @@
-# FeliDesk 1.3.0 – rapporto dei test
+# FeliDesk 1.3.1 – rapporto dei test
+
+Data: 29 novembre 2026. Modifica dell'interfaccia: il pulsante **File** apre schede separate per il
+PC remoto e per la cartella condivisa, secondo i permessi. Eseguiti su questa versione: remote-policy,
+remote-control-session, share-and-chat e il pannello disegnato fuori dallo schermo (166 controlli, 0
+errori). Le altre prove valgono dalla 1.3.0 e non sono state ripetute.
+
+---
+
+# Rapporto della versione 1.3.0
 
 Data: 29 novembre 2026, un solo computer. **La 1.3.0 non è ancora stata provata tra due PC.**
 

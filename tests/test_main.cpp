@@ -1588,6 +1588,17 @@ protected:
     }
 };
 
+class FilesWindow : public ui::Window {
+public:
+    std::shared_ptr<SessionBase> session;
+    ui::FilesPanel panel{true};
+
+protected:
+    void draw(ui::Ui& u) override {
+        panel.draw(u, ui::Rect{0, 0, clientRect().w, clientRect().h}.inset(14), session, true, true, true, hwnd_);
+    }
+};
+
 bool saveWindow(HWND window, const fs::path& file) {
     RECT r{};
     GetClientRect(window, &r);
@@ -1676,6 +1687,47 @@ void testChatView() {
         window.destroy();
     };
     shot(host, L"chat-host.png");
+    // the File panel with both permissions, then on its shared folder tab
+    const fs::path shared = tempRoot() / L"view" / L"world";
+    fs::create_directories(shared / L"Foto");
+    writeFileAtomic(shared / L"programma.txt", "x", 1);
+    pair->host->config().update([&](Settings& s) { s.sharedFolder = pathUtf8(shared); });
+    host->setPermissions({true, false, false, true, false, true});
+    CHECK(waitFor([&] { return session->snapshot().permissions.shared; }, 5000));
+    auto files = [&](const wchar_t* name, float clickX) {
+        FilesWindow window;
+        window.session = session;
+        ui::WindowOptions o;
+        o.width = 360;
+        o.height = 520;
+        o.toolWindow = true;
+        o.noActivate = true;
+        REQUIRE(window.create(o));
+        SetWindowPos(window.hwnd(), nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        window.show(false);
+        auto pump = [](unsigned ms) {
+            const uint64_t end = steadyMs() + ms;
+            while (steadyMs() < end) {
+                MSG m;
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+                Sleep(10);
+            }
+        };
+        pump(400);
+        if (clickX > 0) {
+            const float scale = GetDpiForWindow(window.hwnd()) / 96.0f;
+            const LPARAM at = MAKELPARAM(static_cast<int>(clickX * scale), static_cast<int>(33 * scale));
+            // allowed controls only: posted messages count as remote while control is granted
+            PostMessageW(window.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, at);
+            PostMessageW(window.hwnd(), WM_LBUTTONUP, 0, at);
+            pump(900);
+        }
+        CHECK(saveWindow(window.hwnd(), tempRoot() / name));
+        std::printf("    view: %s\n", pathUtf8(tempRoot() / name).c_str());
+        window.destroy();
+    };
+    files(L"files-shared.png", 295);
+    files(L"files-computer.png", 180);
     shot(session, L"chat-viewer.png");
     session->disconnect();
     CHECK(waitNoHost(*pair->host));

@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.3.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.3.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.3.1.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.3.1-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -111,7 +111,7 @@ controllato, come chi vi è seduto davanti. FeliDesk non lo impedisce.
 | Altoparlante | Audio remoto |
 | Appunti | Appunti condivisi (testo e immagini) |
 | Chat | Messaggi |
-| Cartella | Trasferimento file |
+| Cartella | **File**: trasferimenti, PC remoto e cartella condivisa |
 | Fotocamera | Salva una schermata in *Immagini\FeliDesk* |
 | Tastiera | Modo della tastiera; invia Windows, Alt+Tab, Gestione attività, Win+D, Win+R, Alt+F4 |
 | Grafico | Statistiche reali: risoluzione, fps, bitrate, latenza, ping, percorso (diretto o relay) |
@@ -157,15 +157,14 @@ cartella** (la richiesta compare anche attivando il permesso la prima volta). No
 condividere un disco intero, né le cartelle di Windows, dei programmi o dei dati delle applicazioni.
 I collegamenti (scorciatoie di cartella, *junction*) che portano fuori non vengono mostrati né seguiti.
 
-**Dal lato di chi controlla:** con la sola cartella condivisa la scheda si chiama **Cartella
-condivisa**. **Scarica** prende gli elementi selezionati; **Carica qui** (o trascinando i file mentre
-la cartella è aperta) li mette nella cartella che stai guardando. Con l'accesso completo, la cartella
-condivisa compare in cima all'elenco del PC remoto.
+**Dal lato di chi controlla:** il pulsante **File** della barra apre le schede che i permessi
+consentono: **Trasferimenti** sempre, **PC remoto** con l'Accesso al File System, **Condivisa** con
+la Cartella condivisa. Nelle ultime due, **Scarica** prende gli elementi selezionati; in
+**Condivisa**, **Carica qui** (o trascinando i file mentre la scheda è aperta) li mette nella
+cartella che stai guardando.
 
 - Trascina file o cartelle sulla finestra di sessione (o sull'indicatore, dal lato controllato),
   oppure usa **Invia file** / **Invia cartella**.
-- La scheda **PC remoto** permette di sfogliare l'altro computer e **scaricare** gli elementi
-  selezionati (solo con il permesso *file*).
 - I file ricevuti finiscono in *Download\FeliDesk* (modificabile in *Impostazioni › Generale*); non
   sovrascrivono mai file esistenti.
 - Ogni file è verificato con SHA-256. Windows li considera provenienti da un altro computer.

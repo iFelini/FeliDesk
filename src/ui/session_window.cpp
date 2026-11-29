@@ -276,9 +276,7 @@ void SessionWindow::toolbar(Ui& ui, const ViewerSnapshot& s) {
             offers += !t.chat && !t.outgoing && t.state == files::TransferState::Offered;
     const bool anyFiles = s.permissions.files || s.permissions.shared;
     if (item("bar.files", icon::kFolder,
-             s.permissions.files    ? tr(L"Trasferimento file", L"File transfer")
-             : s.permissions.shared ? tr(L"Cartella condivisa", L"Shared folder")
-                                    : tr(L"File non consentiti", L"Files not allowed"),
+             anyFiles ? tr(L"File", L"Files") : tr(L"File non consentiti", L"Files not allowed"),
              panel_ == Panel::Files, anyFiles, panel_ == Panel::Files ? 0 : offers))
         togglePanel(Panel::Files);
     if (item("bar.shot", icon::kCamera, tr(L"Salva schermata", L"Save screenshot"), false))
@@ -431,7 +429,7 @@ void SessionWindow::sidePanel(Ui& ui) {
         chat_.draw(ui, in, session_, hwnd_);
     } else {
         const Permissions p = session_->snapshot().permissions;
-        files_.draw(ui, in, session_, p.files || p.shared, p.files, hwnd_);
+        files_.draw(ui, in, session_, p.files || p.shared, p.files, p.shared, hwnd_);
     }
 }
 

@@ -266,7 +266,7 @@ void IndicatorWindow::draw(Ui& ui) {
     } else if (panel_ == Panel::Chat) {
         chat_.draw(ui, body, session_, hwnd_);
     } else {
-        files_.draw(ui, body, session_, s.permissions.files, s.permissions.files, hwnd_);
+        files_.draw(ui, body, session_, s.permissions.files, s.permissions.files, false, hwnd_);
     }
 }
 
