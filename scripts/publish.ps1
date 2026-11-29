@@ -29,18 +29,29 @@ if ($NoPush) { return }
 
 Set-Location $root
 if (git status --porcelain) { throw 'Ci sono modifiche non salvate in Git: fai prima un commit.' }
+$gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
+if (-not $gh) {
+    $local = Join-Path $env:LOCALAPPDATA 'Programs\GitHubCLI\bin\gh.exe'
+    if (Test-Path $local) { $gh = $local }
+}
+# With the GitHub CLI, its sign-in is used for these pushes only: nothing is added to the Git settings.
+$auth = @()
+if ($gh) {
+    $helper = "credential.helper=!'" + $gh.Replace('\', '/') + "' auth git-credential"
+    $auth = @('-c', 'credential.helper=', '-c', $helper)
+}
+
 $ErrorActionPreference = 'Continue'  # git reports progress on stderr
-git push origin HEAD
+git @auth push origin HEAD
 if ($LASTEXITCODE) { throw 'Invio del codice non riuscito.' }
 $tag = "v$version"
 if (-not (git tag --list $tag)) { git tag -a $tag -m "FeliDesk $version" }
-git push origin $tag
+git @auth push origin $tag
 if ($LASTEXITCODE) { throw 'Invio del tag non riuscito.' }
 $ErrorActionPreference = 'Stop'
 
-$gh = Get-Command gh -ErrorAction SilentlyContinue
 if ($gh) {
-    & $gh.Source release create $tag $setup $signature --repo $repository --title "FeliDesk $version" --notes "FeliDesk $version"
+    & $gh release create $tag $setup $signature --repo $repository --title "FeliDesk $version" --notes "FeliDesk $version"
     if ($LASTEXITCODE) { throw 'Creazione della release non riuscita.' }
     "Pubblicata: https://github.com/$repository/releases/tag/$tag"
 } else {

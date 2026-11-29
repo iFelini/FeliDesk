@@ -35,9 +35,12 @@ La versione portable e le copie avviate da altre cartelle non si aggiornano da s
 ```
 
 Lo script compila, crea il setup, lo firma e invia codice e tag `v<versione>`. Se la GitHub CLI è
-installata e hai fatto `gh auth login`, crea anche la release. Altrimenti mostra l'indirizzo della
-pagina: allega **entrambi** i file, `FeliDesk-Setup-<versione>.exe` e `...exe.sig`, e premi
-**Publish release**. I nomi dei file e il tag non vanno cambiati.
+installata (nel PATH o in `%LOCALAPPDATA%\Programs\GitHubCLI`) e hai fatto `gh auth login`, usa quell'accesso per l'invio e crea anche la release. Altrimenti Git chiede le credenziali e lo script mostra
+l'indirizzo della pagina: allega **entrambi** i file, `FeliDesk-Setup-<versione>.exe` e
+`...exe.sig`, e premi **Publish release**. I nomi dei file e il tag non vanno cambiati.
+
+La GitHub CLI può conservare il suo accesso in chiaro in `%APPDATA%\GitHub CLI\hosts.yml`; per
+toglierlo: `gh auth logout`.
 
 Con `-NoPush` compila e firma soltanto.
 
