@@ -37,6 +37,12 @@ enum class InputType : uint8_t { MouseMove = 1, MouseButton = 2, Wheel = 3, Key 
 // unordered and never retransmitted, so that a lost packet cannot delay the input that
 // follows it. `data` then carries a sequence number and late arrivals are discarded. A host
 // announces that it listens on that channel with "motion": true in its "accepted" message.
+//
+// Audio mixer (control channel), offered by a host with "mixer": true in "accepted":
+//   viewer: {"t":"mixer","watch":bool}  asks to be told which applications play sound
+//   viewer: {"t":"mix","apps":[{"id":"x.exe","volume":0..1,"muted":bool}]}  the whole choice
+//   host:   {"t":"apps","list":[{"id":"x.exe","name":"X","active":bool}]}
+// It only changes what is sent to the viewer.
 struct InputEvent {
     uint8_t type;   // InputType
     uint8_t flags;  // kInput*

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "audio/apps.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "files/share.h"
@@ -142,7 +143,7 @@ void HostSession::tick() {
         if (s->state_ == HostState::Negotiating && idle > 30000) return s->end("timeout", false);
         if (s->state_ == HostState::Authenticating && idle > 20000) return s->end("timeout", false);
         if (s->state_ == HostState::AwaitingApproval && idle > kApprovalSeconds * 1000) return s->fail("timeout");
-        if (s->state_ == HostState::Active) s->reportLayout();
+        if (s->state_ == HostState::Active) s->reportLayout(), s->reportApps();
         if (s->state_ == HostState::AwaitingApproval || s->state_ == HostState::Active) {
             s->heartbeat();
             if (steadyMs() - s->lastReceived_ > 12000) return s->end("lost", false);
@@ -187,6 +188,12 @@ void HostSession::onControl(const Json& m) {
         if (video_) video_->requestKeyFrame();
     } else if (type == "loss") {
         if (video_) video_->reportLoss();
+    } else if (type == "mixer") {
+        watchApps_ = m.value("watch", false);
+        appsSent_.clear();
+        reportApps();
+    } else if (type == "mix") {
+        applyMix(m);
     }
 }
 
@@ -350,6 +357,7 @@ void HostSession::accept(const Permissions& permissions) {
           {"name", services_.config().settings().deviceName},
           {"hevc", hevc},
           {"motion", true},
+          {"mixer", audio::appCaptureSupported()},
           {"layout", layout_ = input::foregroundLayout()}});
     setState(HostState::Active);
     applyPermissions();
@@ -374,6 +382,37 @@ fs::path HostSession::sharedRoot() const {
 Permissions HostSession::announced(Permissions p) const {
     p.shared = p.shared && prepareShare(sharedRoot());
     return p;
+}
+
+// While the viewer has the mixer open: the applications that can be heard here. Their names
+// are told only to whoever may listen.
+void HostSession::reportApps() {
+    if (!watchApps_ || state_ != HostState::Active || !permissions_.audio || !audio::appCaptureSupported()) return;
+    Json list = Json::array();
+    for (const auto& app : audio::listApps()) {
+        if (list.size() >= 64) break;
+        list.push_back({{"id", app.id}, {"name", app.name}, {"active", app.active}});
+    }
+    std::string text = list.dump(-1, ' ', false, Json::error_handler_t::replace);
+    if (text == appsSent_) return;
+    appsSent_ = std::move(text);
+    send({{"t", "apps"}, {"list", std::move(list)}});
+}
+
+void HostSession::applyMix(const Json& m) {
+    if (!m.contains("apps") || !m["apps"].is_array()) return;
+    mix_.clear();
+    for (const Json& a : m["apps"]) {
+        if (mix_.size() >= 64) break;
+        if (!a.is_object()) continue;
+        const std::string id = a.value("id", "");
+        if (id.empty() || id.size() > 260) continue;
+        AppVolume v;
+        v.volume = std::clamp(a.value("volume", 1.0f), 0.0f, 1.0f);
+        v.muted = a.value("muted", false);
+        mix_[id] = v.gain();
+    }
+    if (audio_) audio_->setMix(mix_);
 }
 
 // Tells the viewer when the keyboard layout in use here changes.
@@ -487,6 +526,7 @@ void HostSession::applyPermissions() {
         audio_ = std::make_unique<audio::AudioSender>([this](const Bytes& packet) {
             if (auto peer = this->peer()) peer->sendBinary(net::Chan::Audio, packet.data(), packet.size());
         });
+        audio_->setMix(mix_);
     }
     if ((!p.audio || !wantAudio_) && audio_) audio_.reset();
     if (!p.control) releaseInput();

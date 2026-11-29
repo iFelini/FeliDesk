@@ -84,6 +84,9 @@ private:
     std::atomic<bool> sharedAllowed_{false};
     std::unique_ptr<video::HostPipeline> video_;
     std::unique_ptr<audio::AudioSender> audio_;
+    std::map<std::string, float> mix_;  // gain per application, as the viewer chose
+    bool watchApps_ = false;            // the viewer has the mixer open
+    std::string appsSent_;              // the last list told to the viewer
     input::InputInjector injector_;
     std::mutex inputGate_;
     std::vector<video::MonitorInfo> monitors_;
@@ -99,6 +102,8 @@ private:
     std::string peerLabel() const override;
     fs::path sharedRoot() const override;
     void reportLayout();
+    void reportApps();
+    void applyMix(const Json& message);
     uint32_t layout_ = 0;  // keyboard layout last told to the viewer
 };
 

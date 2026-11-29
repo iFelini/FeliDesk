@@ -1,6 +1,6 @@
 // Original line icons on a 24x24 grid (SVG path syntax understood by Canvas::path).
 #pragma once
-#include "ui/logo_paths.h"  // kLogo, kLogoCursor
+#include "ui/logo_paths.h"  // kLogo, kLogoEyes
 
 namespace fd::ui::icon {
 

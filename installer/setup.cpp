@@ -277,8 +277,7 @@ protected:
         body.h -= 30;
         Rect logo = body.takeTop(76, 12);
         const Rect mark{logo.cx() - 36, logo.y + 2, 72, 72};
-        c.path(icon::kLogo, mark, Color(theme::kBlue), 1, true);
-        c.path(icon::kLogoCursor, mark, Color(theme::kWhite), 1, true);
+        c.logo(mark);
         std::wstring title, detail;
         switch (state_) {
             case State::Ready:

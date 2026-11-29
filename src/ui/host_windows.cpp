@@ -45,8 +45,7 @@ void RequestWindow::draw(Ui& ui) {
     const HostSnapshot s = session_->snapshot();
     Rect all = clientRect();
     Rect bar = all.takeTop(52);
-    c.path(icon::kLogo, {20, bar.cy() - 13, 26, 26}, Color(kBlue), 1, true);
-    c.path(icon::kLogoCursor, {20, bar.cy() - 13, 26, 26}, Color(kWhite), 1, true);
+    c.logo({20, bar.cy() - 13, 26, 26});
     c.text(tr(L"Richiesta di connessione", L"Connection request"), {58, bar.y, bar.w - 120, bar.h},
            {15, Weight::Medium});
     windowButtons(ui, bar, false, false);

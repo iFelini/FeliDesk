@@ -1,6 +1,34 @@
-# FeliDesk 1.6.0 – rapporto dei test
+# FeliDesk 1.7.0 – rapporto dei test
 
-Data: 29 novembre 2026, un solo computer. **La 1.6.0 non è ancora stata provata tra due PC.**
+Data: 29 novembre 2026, un solo computer. **La 1.7.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Logo nuovo in icone, interfaccia, notifiche e setup; contorno più spesso nelle misure piccole.
+- Volume: volume generale e mixer delle applicazioni del PC remoto, solo per chi si connette, con le
+  scelte ricordate per computer.
+
+## Esito: 29 test eseguiti, 976 controlli, 0 errori (con `--sound --views`)
+Saltati **input-live** e **remote-window** (muovono il mouse), STUN pubblico e le prestazioni.
+
+- `app-audio`: raggruppamento dei processi e cattura di un solo programma. Un tono di ampiezza 0,002
+  viene catturato a 0,00200; un altro programma risulta a zero. Se il tono viene azzerato nel mixer
+  di Windows, anche la cattura è a zero.
+- `mixer-sound`: percorso intero fino alla decodifica Opus, con un secondo programma: valore
+  efficace 0,00143 al 100%, 0,00035 al 25% (guadagno), zero se escluso, poi di nuovo 0,00143.
+- `mixer-session`: scelte salvate e rilette, riapplicate alla connessione successiva, elenco
+  richiesto solo a mixer aperto.
+- `audio-view` e `logo-view`: riquadro del volume (cursore e muto di un'applicazione) e logo
+  disegnati fuori dallo schermo e controllati a vista.
+
+**Non verificati:** ascolto a orecchio tra due PC (qualità e ritardo con il mixer attivo, anche dopo
+molti minuti), Windows 10, un PC controllato con la 1.6.0 o precedente, programmi eseguiti come
+amministratore, finestra del setup e barra delle applicazioni con il logo nuovo viste a schermo.
+
+---
+
+# Rapporto della versione 1.6.0
+
+Data: 29 novembre 2026, un solo computer.
 
 ## Correzioni
 - Un messaggio ricevuto con migliaia di livelli di annidamento chiudeva il programma (esaurimento

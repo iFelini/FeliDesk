@@ -8,6 +8,8 @@
 //   felidesk_tests --filter NAME   run only tests whose name contains NAME
 #include <winsock2.h>
 #include <windows.h>
+#include <audioclient.h>
+#include <mmdeviceapi.h>
 #include <ws2tcpip.h>
 
 #include <bcrypt.h>
@@ -17,6 +19,8 @@
 #include <psapi.h>
 
 #include <atomic>
+#include <cmath>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -41,10 +45,13 @@
 #include "video/host_pipeline.h"
 #include "ui/backdrop.h"
 #include "ui/panels.h"
+#include "ui/session_window.h"
 #include "ui/remote_policy.h"
 #include "ui/window.h"
 #include "update/updater.h"
 #include "core/json.h"
+#include "audio/apps.h"
+#include <opus.h>
 
 using namespace fd;
 
@@ -54,6 +61,7 @@ int gChecks = 0, gFailures = 0;
 bool gInput = false;
 bool gStun = false;
 bool gViews = false;
+bool gSound = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -2255,6 +2263,410 @@ void testHostileInput() {
     }, 5000));
 }
 
+// ---------------------------------------------------------------- audio of single applications
+
+// Plays a very faint tone from this process until destroyed.
+struct FaintTone {
+    std::atomic<bool> stop{false};
+    std::atomic<float> sessionVolume{1.0f};
+    std::atomic<bool> playing{false};
+    std::thread thread{[this] {
+        (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            ComPtr<IMMDeviceEnumerator> enumerator;
+            ComPtr<IMMDevice> device;
+            ComPtr<IAudioClient> client;
+            ComPtr<IAudioRenderClient> render;
+            ComPtr<ISimpleAudioVolume> volume;
+            WAVEFORMATEX f{WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 48000 * 8, 8, 32, 0};
+            UINT32 size = 0;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                           IID_PPV_ARGS(&enumerator))) &&
+                SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) &&
+                SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                           reinterpret_cast<void**>(client.GetAddressOf()))) &&
+                SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                                 AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                             2'000'000, 0, &f, nullptr)) &&
+                SUCCEEDED(client->GetBufferSize(&size)) && SUCCEEDED(client->GetService(IID_PPV_ARGS(&render))) &&
+                SUCCEEDED(client->GetService(IID_PPV_ARGS(&volume))) && SUCCEEDED(client->Start())) {
+                playing = true;
+                double phase = 0;
+                float applied = 1.0f;
+                while (!stop) {
+                    if (const float wanted = sessionVolume; wanted != applied)
+                        volume->SetMasterVolume(applied = wanted, nullptr);
+                    UINT32 padding = 0;
+                    client->GetCurrentPadding(&padding);
+                    const UINT32 frames = size - padding;
+                    BYTE* out = nullptr;
+                    if (frames && SUCCEEDED(render->GetBuffer(frames, &out))) {
+                        auto samples = reinterpret_cast<float*>(out);
+                        for (UINT32 i = 0; i < frames; ++i, phase += 6.283185307 * 440 / 48000)
+                            samples[2 * i] = samples[2 * i + 1] = static_cast<float>(0.002 * std::sin(phase));
+                        render->ReleaseBuffer(frames, 0);
+                    }
+                    Sleep(10);
+                }
+                volume->SetMasterVolume(1.0f, nullptr);
+                client->Stop();
+            }
+        }
+        CoUninitialize();
+    }};
+    ~FaintTone() {
+        stop = true;
+        thread.join();
+    }
+};
+
+// Loudest sample captured during `ms`, after letting earlier audio go by.
+float capturedPeak(audio::AppCapture& capture, unsigned ms) {
+    std::deque<float> samples;
+    for (uint64_t start = steadyMs(); steadyMs() - start < 400; Sleep(10)) capture.read(samples);
+    samples.clear();
+    for (uint64_t start = steadyMs(); steadyMs() - start < ms; Sleep(10)) capture.read(samples);
+    float peak = 0;
+    for (float v : samples) peak = std::max(peak, std::fabs(v));
+    return peak;
+}
+
+void testAppAudio() {
+    // grouping: helpers join their program, a program started by another shares its entry
+    std::map<uint32_t, audio::ProcessEntry> processes;
+    auto add = [&](uint32_t pid, uint32_t parent, const char* exe, uint64_t started) {
+        processes[pid] = {pid, parent, exe, started};
+    };
+    add(1, 0, "explorer.exe", 1);
+    add(10, 1, "browser.exe", 10);
+    add(11, 10, "browser.exe", 11);   // plays for the browser
+    add(20, 1, "game.exe", 20);
+    add(30, 1, "chat.exe", 30);
+    add(31, 30, "viewer.exe", 31);    // started by the chat program, also playing
+    add(40, 50, "orphan.exe", 5);     // its parent number now belongs to a newer process
+    add(50, 1, "newer.exe", 99);
+    add(60, 1, "felidesk.exe", 60);
+    const auto apps = audio::groupApps({{11, true}, {20, false}, {30, false}, {31, true}, {40, true}, {50, false},
+                                        {60, true}, {1, true}, {999, true}},
+                                       processes, 60);
+    auto find = [&](const std::string& id) -> const audio::AppInfo* {
+        for (const auto& a : apps)
+            if (a.id == id) return &a;
+        return nullptr;
+    };
+    CHECK(apps.size() == 5);
+    REQUIRE(find("browser.exe") && find("game.exe") && find("chat.exe") && find("orphan.exe") && find("newer.exe"));
+    CHECK(find("browser.exe")->processes == std::vector<uint32_t>{10} && find("browser.exe")->active);
+    CHECK(!find("game.exe")->active);
+    CHECK(find("chat.exe")->processes == std::vector<uint32_t>{30} && find("chat.exe")->active);
+    CHECK(find("chat.exe")->name == "chat.exe + viewer.exe" && !find("viewer.exe"));
+
+    // the mixing cushion
+    audio::MixSource source;
+    std::vector<float> out(960, 0.0f);
+    source.samples.assign(960, 1.0f);
+    audio::mixInto(source, 0.5f, out.data(), 480);
+    CHECK(out[0] == 0.0f && source.samples.size() == 960);  // not enough yet
+    source.samples.assign(1920, 1.0f);
+    audio::mixInto(source, 0.5f, out.data(), 480);
+    CHECK(out[0] == 0.5f && out[959] == 0.5f && source.samples.size() == 960);
+    audio::mixInto(source, 0.25f, out.data(), 480);
+    CHECK(out[0] == 0.75f && source.samples.empty() && source.started);
+    source.samples.assign(200000, 1.0f);
+    audio::mixInto(source, 0.0f, out.data(), 480);
+    CHECK(source.samples.size() <= 960);  // a backlog is dropped
+
+    std::printf("    capture of single applications: %s\n", audio::appCaptureSupported() ? "supported" : "NOT supported");
+    for (const auto& a : audio::listApps())
+        std::printf("    now playing or ready: %s%s\n", a.name.c_str(), a.active ? " (active)" : "");
+    if (!gSound) {
+        std::printf("    live capture skipped (run with --sound; plays a very faint tone)\n");
+        return;
+    }
+    REQUIRE(audio::appCaptureSupported());
+    PlaySoundW(nullptr, nullptr, 0);  // a system sound an earlier test started is part of this program
+    Sleep(300);
+    FaintTone tone;
+    REQUIRE(waitFor([&] { return tone.playing.load(); }, 3000));
+    // a second program that makes no sound
+    wchar_t command[] = L"ping.exe -n 30 127.0.0.1";
+    STARTUPINFOW startup{sizeof startup};
+    PROCESS_INFORMATION other{};
+    REQUIRE(CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                           &other));
+    {
+        auto mine = audio::AppCapture::open(GetCurrentProcessId());
+        auto silent = audio::AppCapture::open(other.dwProcessId);
+        REQUIRE(mine != nullptr && silent != nullptr);
+        const float heard = capturedPeak(*mine, 800);
+        const float elsewhere = capturedPeak(*silent, 500);
+        tone.sessionVolume = 0.0f;  // as if muted in the Windows mixer on this computer
+        Sleep(200);
+        const float muted = capturedPeak(*mine, 800);
+        std::printf("    tone 0.002: captured %.5f, other program %.5f, muted in Windows mixer %.5f\n", heard,
+                    elsewhere, muted);
+        CHECK(heard > 0.001f && heard < 0.003f);
+        CHECK(elsewhere < 0.0001f);
+    }
+    TerminateProcess(other.hProcess, 0);
+    CloseHandle(other.hThread);
+    CloseHandle(other.hProcess);
+}
+
+// A second program that plays the faint tone: a copy of this one under another name.
+struct ToneProgram {
+    PROCESS_INFORMATION process{};
+    ToneProgram() {
+        const fs::path copy = tempRoot() / L"fdtone.exe";
+        std::error_code ec;
+        fs::copy_file(exePath(), copy, fs::copy_options::overwrite_existing, ec);
+        std::wstring command = L"\"" + copy.native() + L"\" --tone";
+        STARTUPINFOW startup{sizeof startup};
+        CreateProcessW(copy.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                       &startup, &process);
+    }
+    ~ToneProgram() {
+        if (!process.hProcess) return;
+        TerminateProcess(process.hProcess, 0);
+        WaitForSingleObject(process.hProcess, 3000);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+};
+
+// The whole way: application, capture, mix, Opus, decoding. Every other application is
+// muted in the mix, so only the tone program can be heard in it.
+void testMixerSound() {
+    if (!gSound) {
+        std::printf("    skipped (run with --sound; plays a very faint tone)\n");
+        return;
+    }
+    REQUIRE(audio::appCaptureSupported());
+    ToneProgram tone;
+    REQUIRE(tone.process.hProcess != nullptr);
+    std::map<std::string, float> others;
+    REQUIRE(waitFor([&] {
+        bool found = false;
+        for (const auto& app : audio::listApps(false)) {
+            if (app.id == "fdtone.exe") found = true;
+            else others[app.id] = 0.0f;
+        }
+        return found;
+    }, 6000));
+    std::mutex mutex;
+    std::vector<float> heard;
+    int error = 0;
+    OpusDecoder* decoder = opus_decoder_create(48000, 2, &error);
+    REQUIRE(decoder != nullptr);
+    {
+        audio::AudioSender sender([&](const Bytes& packet) {
+            float pcm[960];
+            std::lock_guard lock(mutex);
+            const int n = opus_decode_float(decoder, packet.data() + sizeof(AudioPacketHeader),
+                                            static_cast<opus_int32>(packet.size() - sizeof(AudioPacketHeader)), pcm,
+                                            480, 0);
+            if (n > 0) heard.insert(heard.end(), pcm, pcm + n * 2);
+        });
+        auto level = [&](float gain) {
+            auto mix = others;
+            mix["fdtone.exe"] = gain;
+            if (mix.size() == 1 && gain >= 0.999f) mix["nothing.exe"] = 0.0f;  // keep the mixer on
+            sender.setMix(mix);
+            Sleep(1500);
+            { std::lock_guard lock(mutex); heard.clear(); }
+            Sleep(1000);
+            std::lock_guard lock(mutex);
+            double sum = 0;
+            for (float v : heard) sum += static_cast<double>(v) * v;
+            return heard.empty() ? 0.0 : std::sqrt(sum / heard.size());
+        };
+        if (others.empty()) others["nothing.exe"] = 0.0f;
+        const double full = level(1.0f), quarter = level(0.25f), muted = level(0.0f), back = level(1.0f);
+        std::printf("    tone in the mix (rms): full %.5f, 25%% %.5f, muted %.5f, again %.5f\n", full, quarter, muted,
+                    back);
+        CHECK(full > 0.0009 && full < 0.0022);  // a 0.002 sine has an rms of 0.0014
+        CHECK(quarter > full * 0.15 && quarter < full * 0.4);
+        CHECK(muted < full * 0.05);
+        CHECK(back > full * 0.7);
+        sender.setMix({});  // back to everything the computer plays
+        Sleep(500);
+    }
+    opus_decoder_destroy(decoder);
+}
+
+// Between two engines: the list of applications, the choices and their memory.
+void testMixerSession() {
+    auto pair = Pair::create(L"mixer");
+    REQUIRE(pair->online());
+    auto start = [&](Permissions p) {
+        auto v = pair->connect(AuthMethod::Ask, "");
+        if (v && waitHost(*pair->host, HostState::AwaitingApproval)) pair->host->hostSession()->approve(p, false);
+        if (v) waitState(v, ViewerState::Active);
+        return v;
+    };
+    Permissions listen{};
+    listen.view = listen.audio = true;
+    listen.control = listen.files = listen.clipboard = listen.shared = false;
+    auto v = start(listen);
+    REQUIRE(v != nullptr && v->snapshot().state == ViewerState::Active);
+    CHECK(v->snapshot().mixerSupported == audio::appCaptureSupported());
+    CHECK(v->snapshot().apps.empty());  // nothing is told until the mixer is opened
+    const std::string host = v->peerId();
+    v->setVolume(0.4f);
+    AppVolume half{0.5f, false}, off{1.0f, true};
+    v->setAppVolume("someapp.exe", half);
+    v->setAppVolume("other.exe", off);
+    v->setAppVolume("third.exe", {1.0f, false});  // as it is: nothing to remember
+    v->saveAudioChoices();
+    CHECK(waitFor([&] {
+        const auto saved = pair->viewer->config().audioChoices(host);
+        return saved && saved->volume == 0.4f && saved->apps.size() == 2 && saved->apps.at("other.exe").muted;
+    }, 3000));
+    // read back from the file, as after a restart
+    {
+        Config reread(pair->viewer->config().directory());
+        const auto saved = reread.audioChoices(host);
+        REQUIRE(saved.has_value());
+        CHECK(saved->volume == 0.4f && saved->muted && saved->apps.at("someapp.exe").volume == 0.5f);
+    }
+    if (audio::appCaptureSupported()) {
+        v->watchApps(true);
+        ToneProgram unused;  // present only if it opened an audio session; not required
+        Sleep(2500);
+        std::printf("    applications told to the viewer: %zu\n", v->snapshot().apps.size());
+        v->watchApps(false);
+    }
+    // without the audio permission no names are told
+    pair->host->hostSession()->setPermissions({true, false, false, false, false, false});
+    CHECK(waitFor([&] { return !v->snapshot().permissions.audio; }, 3000));
+    v->disconnect();
+    REQUIRE(waitNoHost(*pair->host));
+    auto again = start(listen);
+    REQUIRE(again != nullptr);
+    const auto snapshot = again->snapshot();
+    CHECK(snapshot.volume == 0.4f && !snapshot.preferences.audio);
+    again->disconnect();
+}
+
+// The volume panel drawn outside the screen, closed and with the mixer open.
+void testAudioView() {
+    if (!gViews) {
+        std::printf("    skipped (run with --views)\n");
+        return;
+    }
+    auto pair = Pair::create(L"audio-view");
+    REQUIRE(pair->online());
+    auto v = pair->connect(AuthMethod::Ask, "");
+    REQUIRE(v != nullptr);
+    REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+    Permissions listen{};
+    listen.view = listen.audio = true;
+    listen.control = listen.files = listen.clipboard = listen.shared = false;
+    pair->host->hostSession()->approve(listen, false);
+    REQUIRE(waitState(v, ViewerState::Active));
+    Sleep(1200);
+    ui::GfxCore::get();
+    ui::SessionWindow window(v);
+    ui::WindowOptions o;
+    o.width = 900;
+    o.height = 620;
+    o.toolWindow = true;
+    o.noActivate = true;
+    REQUIRE(window.create(o));
+    SetWindowPos(window.hwnd(), nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    window.show(false);
+    auto pump = [&](unsigned ms) {
+        const uint64_t end = steadyMs() + ms;
+        while (steadyMs() < end) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            Sleep(10);
+            window.refresh();
+            Sleep(20);
+        }
+    };
+    const float scale = GetDpiForWindow(window.hwnd()) / 96.0f;
+    RECT client{};
+    GetClientRect(window.hwnd(), &client);
+    const float width = client.right / scale;
+    auto click = [&](float x, float y) {
+        const LPARAM at = MAKELPARAM(static_cast<int>(x * scale), static_cast<int>(y * scale));
+        PostMessageW(window.hwnd(), WM_MOUSEMOVE, 0, at);
+        pump(100);
+        PostMessageW(window.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, at);
+        pump(100);
+        PostMessageW(window.hwnd(), WM_LBUTTONUP, 0, at);
+        pump(300);
+    };
+    auto shot = [&](const wchar_t* name) {
+        CHECK(saveWindow(window.hwnd(), tempRoot() / name));
+        std::printf("    view: %s\n", pathUtf8(tempRoot() / name).c_str());
+    };
+    pump(500);
+    const bool multi = v->snapshot().monitors.size() > 1;
+    const float bar = width / 2 - (8 + (11 + (multi ? 1 : 0)) * 42 + 2 * 13 + 2 + 52 + 8) / 2.0f;
+    click(bar + 8 + (multi ? 3 : 2) * 42 + 18, 36);  // the volume button
+    shot(L"audio-closed.png");
+    click(width / 2, 188);  // "application mixer"
+    pump(2500);
+    shot(L"audio-mixer.png");
+    std::printf("    applications listed: %zu\n", v->snapshot().apps.size());
+    if (!v->snapshot().apps.empty()) {
+        const std::string first = v->snapshot().apps.front().id;
+        const float row = 70 + 12 + 18 + 6 + 36 + 4 + 16 + 8 + 36 + 8 + 22 + 18;
+        click(width / 2, row);  // the slider of the first application, in the middle
+        const auto choice = v->snapshot().apps.front().choice;
+        std::printf("    %s set to %.2f\n", first.c_str(), choice.volume);
+        CHECK(choice.volume > 0.3f && choice.volume < 0.7f && !choice.muted);
+        CHECK(waitFor([&] { return pair->viewer->config().audioChoices(v->peerId()).has_value(); }, 2000));
+        click(width / 2 - 190 + 14 + 17, row);  // its mute button
+        CHECK(v->snapshot().apps.front().choice.muted);
+        shot(L"audio-muted.png");
+    }
+    window.detach();
+    window.destroy();
+    v->disconnect();
+}
+
+// The mark as the interface draws it, outside the screen.
+struct LogoWindow : ui::Window {
+    void draw(ui::Ui& ui) override {
+        background(ui.c);
+        float x = 20;
+        for (float size : {26.0f, 34.0f, 56.0f, 120.0f}) {
+            ui.c.logo({x, 80 - size / 2, size, size});
+            x += size + 28;
+        }
+    }
+};
+
+void testLogoView() {
+    if (!gViews) {
+        std::printf("    skipped (run with --views)\n");
+        return;
+    }
+    ui::GfxCore::get();
+    LogoWindow window;
+    ui::WindowOptions o;
+    o.width = 400;
+    o.height = 180;
+    o.toolWindow = true;
+    o.noActivate = true;
+    REQUIRE(window.create(o));
+    SetWindowPos(window.hwnd(), nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    window.show(false);
+    const uint64_t end = steadyMs() + 700;
+    while (steadyMs() < end) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        Sleep(10);
+    }
+    CHECK(saveWindow(window.hwnd(), tempRoot() / L"logo.png"));
+    std::printf("    view: %s\n", pathUtf8(tempRoot() / L"logo.png").c_str());
+    window.destroy();
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -2326,6 +2738,11 @@ void testPerformance() {
 int wmain(int argc, wchar_t** argv) {
     (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (argc == 2 && std::wstring(argv[1]) == L"--tone") {  // the second program of the mixer test
+        FaintTone tone;
+        Sleep(60000);
+        return 0;
+    }
     SetConsoleOutputCP(CP_UTF8);
     std::string filter;
     for (int i = 1; i < argc; ++i) {
@@ -2333,6 +2750,7 @@ int wmain(int argc, wchar_t** argv) {
         if (a == L"--input") gInput = true;
         else if (a == L"--stun") gStun = true;
         else if (a == L"--views") gViews = true;
+        else if (a == L"--sound") gSound = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }
@@ -2351,6 +2769,11 @@ int wmain(int argc, wchar_t** argv) {
         {"png", testImage},
         {"video-codec", testCodec},
         {"audio", testAudio},
+        {"app-audio", testAppAudio},
+        {"mixer-sound", testMixerSound},
+        {"mixer-session", testMixerSession},
+        {"audio-view", testAudioView},
+        {"logo-view", testLogoView},
         {"clipboard", testClipboard},
         {"fallback-gdi-software", testFallbackPipeline},
         {"stun-public", testStun},

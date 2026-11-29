@@ -162,6 +162,7 @@ public:
     size_t indexAt(std::wstring_view s, float x, float size, Weight weight);
     // SVG-like path in a 24x24 box, stroked (or filled) into `r`.
     void path(const char* data, const Rect& r, const Color& color, float strokeWidth = 1.5f, bool filled = false);
+    void logo(const Rect& r);  // the FeliDesk mark
     void bitmap(const uint8_t* bgra, int width, int height, const Rect& r);
     void pushClip(const Rect& r);
     void popClip();

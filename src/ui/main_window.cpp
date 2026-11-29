@@ -46,8 +46,7 @@ void avatar(Canvas& c, float cx, float cy, const std::string& name) {
 }
 
 void logo(Canvas& c, float x, float cy) {
-    c.path(icon::kLogo, {x, cy - 17, 34, 34}, Color(kBlue), 1, true);
-    c.path(icon::kLogoCursor, {x, cy - 17, 34, 34}, Color(kWhite), 1, true);
+    c.logo({x, cy - 17, 34, 34});
 }
 
 Permissions permissionRows(Ui& ui, const std::string& id, Rect& area, Permissions p) {
@@ -1432,8 +1431,7 @@ float MainWindow::about(Ui& ui, Rect area) {
     Canvas& c = ui.c;
     area.takeTop(8);
     Rect head = area.takeTop(64, 14);
-    c.path(icon::kLogo, {head.x, head.y + 4, 56, 56}, Color(kBlue), 1, true);
-    c.path(icon::kLogoCursor, {head.x, head.y + 4, 56, 56}, Color(kWhite), 1, true);
+    c.logo({head.x, head.y + 4, 56, 56});
     c.text(L"FeliDesk", {head.x + 72, head.y + 6, head.w - 72, 30}, {26, Weight::SemiBold});
     c.text(std::wstring(tr(L"Versione ", L"Version ")) + FD_VERSION_WSTRING, {head.x + 72, head.y + 38, head.w - 72, 20},
            {13, Weight::Light, kTextSoft});

@@ -33,6 +33,13 @@ struct RemoteMonitor {
     bool primary = false;
 };
 
+// An application of the remote computer, with the volume chosen for it here.
+struct RemoteApp {
+    std::string id, name;
+    bool active = false;
+    AppVolume choice;
+};
+
 struct ViewerSnapshot {
     ViewerState state = ViewerState::Connecting;
     std::string endReason;
@@ -43,6 +50,9 @@ struct ViewerSnapshot {
     bool videoError = false;
     std::vector<RemoteMonitor> monitors;
     StreamPreferences preferences;
+    float volume = 1.0f;            // how loud the remote audio is played here
+    bool mixerSupported = false;    // the remote computer can adjust single applications
+    std::vector<RemoteApp> apps;    // filled while the mixer is watched
     uint64_t activeSinceMs = 0;
 };
 
@@ -64,6 +74,11 @@ public:
     // any thread
     void setPreferences(const StreamPreferences& preferences);
     void setViewOnly(bool viewOnly);
+    // Listening choices: they never change what is heard at the remote computer.
+    void setVolume(float volume);
+    void setAppVolume(const std::string& id, const AppVolume& volume);
+    void watchApps(bool watch);  // while the mixer is on screen
+    void saveAudioChoices();     // remembered for this computer
     bool canControl() const;
     void sendInput(const InputEvent& event);
     // Layout in use on the remote computer; 0 if unknown (older versions never say).
@@ -92,6 +107,7 @@ private:
     void setState(ViewerState state);
     Json settingsJson() const;
     void applyLocalServices();
+    void sendMix();
 
     ConnectRequest request_;
     std::unique_ptr<video::VideoReceiver> receiver_;
@@ -108,6 +124,9 @@ private:
     StreamPreferences preferences_;
     std::vector<RemoteMonitor> monitors_;
     bool hevcHost_ = false, videoError_ = false;
+    AudioChoices audioChoices_;
+    bool mixerHost_ = false, watchingApps_ = false;
+    std::vector<RemoteApp> apps_;
     // input routing: see InputEvent in protocol.h
     std::atomic<bool> hostMotion_{false};
     std::atomic<uint32_t> hostLayout_{0};

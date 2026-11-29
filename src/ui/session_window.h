@@ -25,11 +25,14 @@ protected:
 
 private:
     enum class Panel { None, Chat, Files };
-    enum class Popup { None, Monitors, Quality, Keys };
+    enum class Popup { None, Monitors, Quality, Keys, Audio };
 
     void attachOutput();
     void toolbar(Ui& ui, const ViewerSnapshot& s);
     void popup(Ui& ui, const ViewerSnapshot& s);
+    void audioPopup(Ui& ui, Rect in, const ViewerSnapshot& s);
+    float mixerHeight(const ViewerSnapshot& s) const;
+    void syncAudio(const ViewerSnapshot& s, bool mouseDown);
     void sidePanel(Ui& ui);
     void statsCard(Ui& ui, const ViewerSnapshot& s);
     void overlay(Ui& ui, const ViewerSnapshot& s);
@@ -54,6 +57,9 @@ private:
     FilesPanel files_{true};
     Panel panel_ = Panel::None;
     Popup popup_ = Popup::None;
+    bool mixerOpen_ = false;     // the list of applications is unfolded
+    bool watchingApps_ = false;  // the other computer is telling which applications play
+    bool audioDirty_ = false;    // listening choices not saved yet
     bool collapsed_ = false;
     bool stats_ = false;
     bool fullscreen_ = false;

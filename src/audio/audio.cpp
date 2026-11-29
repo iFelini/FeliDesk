@@ -1,4 +1,5 @@
 #include "audio/audio.h"
+#include "audio/apps.h"
 
 #include <audioclient.h>
 #include <avrt.h>
@@ -94,6 +95,14 @@ AudioSender::~AudioSender() {
     if (thread_.joinable()) thread_.join();
 }
 
+void AudioSender::setMix(std::map<std::string, float> gains) {
+    std::erase_if(gains, [](const auto& g) { return g.second >= 0.999f; });
+    const bool mixing = !gains.empty() && appCaptureSupported();
+    std::lock_guard lock(mutex_);
+    gains_ = std::move(gains);
+    mixing_ = mixing;
+}
+
 void AudioSender::run() {
     AudioThread mmcss;
     int error = 0;
@@ -106,64 +115,125 @@ void AudioSender::run() {
     opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1));
     opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(5));
     uint32_t sequence = 0;
+    int silent = 0;
+    const Emit emit = [&](const float* pcm) {
+        const bool quiet =
+            std::all_of(pcm, pcm + kFrames * kChannels, [](float v) { return std::fabs(v) < 1e-5f; });
+        silent = quiet ? silent + 1 : 0;
+        if (silent > 100) return;  // do not stream long silences
+        Bytes packet(sizeof(AudioPacketHeader) + 1500);
+        const int n = opus_encode_float(encoder, pcm, kFrames, packet.data() + sizeof(AudioPacketHeader), 1500);
+        if (n <= 0) return;
+        AudioPacketHeader h{'A', 0, kFrames, sequence++};
+        memcpy(packet.data(), &h, sizeof h);
+        packet.resize(sizeof h + n);
+        packet_(packet);
+    };
     while (!stop_) {
         try {
-            Endpoint endpoint;
-            endpoint.open(AUDCLNT_STREAMFLAGS_LOOPBACK, 2'000'000);
-            ComPtr<IAudioCaptureClient> capture;
-            checkHr(endpoint.client->GetService(IID_PPV_ARGS(&capture)), "capture service");
-            checkHr(endpoint.client->Start(), "start capture");
-            std::vector<float> fifo;
-            uint64_t checked = steadyMs();
-            int silent = 0;
-            while (!stop_) {
-                Sleep(5);
-                UINT32 next = 0;
-                checkHr(capture->GetNextPacketSize(&next), "capture");
-                while (next) {
-                    BYTE* data = nullptr;
-                    UINT32 frames = 0;
-                    DWORD flags = 0;
-                    checkHr(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr), "capture buffer");
-                    const size_t samples = static_cast<size_t>(frames) * kChannels;
-                    if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
-                        fifo.insert(fifo.end(), samples, 0.0f);
-                    else
-                        fifo.insert(fifo.end(), reinterpret_cast<float*>(data),
-                                    reinterpret_cast<float*>(data) + samples);
-                    capture->ReleaseBuffer(frames);
-                    checkHr(capture->GetNextPacketSize(&next), "capture");
-                }
-                size_t used = 0;
-                while (fifo.size() - used >= kFrames * kChannels) {
-                    const float* pcm = fifo.data() + used;
-                    used += kFrames * kChannels;
-                    const bool quiet = std::all_of(pcm, pcm + kFrames * kChannels,
-                                                   [](float v) { return std::fabs(v) < 1e-5f; });
-                    silent = quiet ? silent + 1 : 0;
-                    if (silent > 100) continue;  // do not stream long silences
-                    Bytes packet(sizeof(AudioPacketHeader) + 1500);
-                    const int n = opus_encode_float(encoder, pcm, kFrames, packet.data() + sizeof(AudioPacketHeader),
-                                                    1500);
-                    if (n <= 0) continue;
-                    AudioPacketHeader h{'A', 0, kFrames, sequence++};
-                    memcpy(packet.data(), &h, sizeof h);
-                    packet.resize(sizeof h + n);
-                    packet_(packet);
-                }
-                fifo.erase(fifo.begin(), fifo.begin() + used);
-                if (steadyMs() - checked > 1000) {
-                    checked = steadyMs();
-                    if (!endpoint.stillDefault()) break;  // follow the default output device
-                }
-            }
-            endpoint.client->Stop();
+            if (mixing_)
+                runMixer(emit);
+            else
+                runDevice(emit);
         } catch (const std::exception& e) {
             FD_WARN("audio capture: {}", e.what());
             for (int i = 0; i < 100 && !stop_; ++i) Sleep(20);
         }
     }
     opus_encoder_destroy(encoder);
+}
+
+// Everything the default output plays.
+void AudioSender::runDevice(const Emit& emit) {
+    Endpoint endpoint;
+    endpoint.open(AUDCLNT_STREAMFLAGS_LOOPBACK, 2'000'000);
+    ComPtr<IAudioCaptureClient> capture;
+    checkHr(endpoint.client->GetService(IID_PPV_ARGS(&capture)), "capture service");
+    checkHr(endpoint.client->Start(), "start capture");
+    std::vector<float> fifo;
+    uint64_t checked = steadyMs();
+    while (!stop_ && !mixing_) {
+        Sleep(5);
+        UINT32 next = 0;
+        checkHr(capture->GetNextPacketSize(&next), "capture");
+        while (next) {
+            BYTE* data = nullptr;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            checkHr(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr), "capture buffer");
+            const size_t samples = static_cast<size_t>(frames) * kChannels;
+            if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
+                fifo.insert(fifo.end(), samples, 0.0f);
+            else
+                fifo.insert(fifo.end(), reinterpret_cast<float*>(data), reinterpret_cast<float*>(data) + samples);
+            capture->ReleaseBuffer(frames);
+            checkHr(capture->GetNextPacketSize(&next), "capture");
+        }
+        size_t used = 0;
+        for (; fifo.size() - used >= kFrames * kChannels; used += kFrames * kChannels) emit(fifo.data() + used);
+        fifo.erase(fifo.begin(), fifo.begin() + used);
+        if (steadyMs() - checked > 1000) {
+            checked = steadyMs();
+            if (!endpoint.stillDefault()) break;  // follow the default output device
+        }
+    }
+    endpoint.client->Stop();
+}
+
+// The applications one by one, each at the volume the person watching chose. A muted one is
+// not captured at all.
+void AudioSender::runMixer(const Emit& emit) {
+    struct Source {
+        std::string app;
+        std::unique_ptr<AppCapture> capture;
+        MixSource buffer;
+    };
+    std::map<uint32_t, Source> sources;  // by process
+    std::map<uint32_t, uint64_t> refused;
+    std::map<std::string, float> gains;
+    auto gainOf = [&](const std::string& app) {
+        auto it = gains.find(app);
+        return it == gains.end() ? 1.0f : it->second;
+    };
+    uint64_t refreshed = 0;
+    uint64_t start = steadyUs(), produced = 0;
+    while (!stop_ && mixing_) {
+        Sleep(5);
+        bool changed = false;
+        {
+            std::lock_guard lock(mutex_);
+            if (gains != gains_) gains = gains_, changed = true;
+        }
+        if (changed || steadyMs() - refreshed > 1000) {
+            refreshed = steadyMs();
+            std::map<uint32_t, std::string> wanted;
+            for (const auto& app : listApps(false))
+                if (gainOf(app.id) > 0.0f)
+                    for (uint32_t pid : app.processes) wanted[pid] = app.id;
+            std::erase_if(sources, [&](const auto& s) {
+                auto it = wanted.find(s.first);
+                return it == wanted.end() || it->second != s.second.app;
+            });
+            for (const auto& [pid, app] : wanted) {
+                if (sources.count(pid)) continue;
+                if (auto it = refused.find(pid); it != refused.end() && refreshed - it->second < 10000) continue;
+                if (auto capture = AppCapture::open(pid))
+                    sources[pid] = {app, std::move(capture), {}};
+                else
+                    refused[pid] = refreshed;
+            }
+        }
+        std::erase_if(sources, [](auto& s) { return !s.second.capture->read(s.second.buffer.samples); });
+        uint64_t due = (steadyUs() - start) * kRate / 1'000'000;
+        if (due > produced + kFrames * 10) produced = due - kFrames;  // after a stall, do not catch up
+        while (due >= produced + kFrames) {
+            float pcm[kFrames * kChannels] = {};
+            for (auto& [_, s] : sources) mixInto(s.buffer, gainOf(s.app), pcm, kFrames);
+            for (float& v : pcm) v = std::clamp(v, -1.0f, 1.0f);
+            emit(pcm);
+            produced += kFrames;
+        }
+    }
 }
 
 AudioPlayer::AudioPlayer() { thread_ = std::thread([this] { run(); }); }
@@ -254,7 +324,9 @@ void AudioPlayer::run() {
                     BYTE* out = nullptr;
                     checkHr(render->GetBuffer(frames, &out), "render buffer");
                     auto f = reinterpret_cast<float*>(out);
-                    std::copy(fifo.begin(), fifo.begin() + frames * kChannels, f);
+                    const float gain = gain_;
+                    std::transform(fifo.begin(), fifo.begin() + frames * kChannels, f,
+                                   [gain](float v) { return v * gain; });
                     fifo.erase(fifo.begin(), fifo.begin() + frames * kChannels);
                     render->ReleaseBuffer(frames, muted_ ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
                 }

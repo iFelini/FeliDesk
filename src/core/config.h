@@ -1,5 +1,6 @@
 // Persistent settings, address book (favourites / recents) and unattended authorisations.
 #pragma once
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -90,6 +91,22 @@ struct TrustedEntry {
     int64_t lastSeen = 0;
 };
 
+// How loud the person watching wants one application of the remote computer.
+struct AppVolume {
+    float volume = 1.0f;  // 0..1
+    bool muted = false;
+    bool isDefault() const { return !muted && volume >= 0.999f; }
+    // what multiplies the samples: a curve that feels even to the ear
+    float gain() const { return muted ? 0.0f : volume * volume; }
+};
+
+// The listening choices remembered for one remote computer.
+struct AudioChoices {
+    float volume = 1.0f;
+    bool muted = false;
+    std::map<std::string, AppVolume> apps;  // by application id, only those that differ
+};
+
 // Thread-safe store. Readers take copies; writers go through update(), which saves to disk.
 class Config {
 public:
@@ -121,6 +138,9 @@ public:
     std::optional<TrustedEntry> findTrusted(const std::string& publicKey) const;
     void touchTrusted(const std::string& publicKey);
 
+    std::optional<AudioChoices> audioChoices(const std::string& deviceId) const;
+    void setAudioChoices(const std::string& deviceId, AudioChoices choices);
+
     fs::path downloadDirectory() const;
     // The chosen folder, or "FeliDesk Condivisa" among the documents. Each session that may
     // use it gets its own folder inside.
@@ -135,6 +155,7 @@ private:
     Settings settings_;
     std::vector<DeviceEntry> devices_;
     std::vector<TrustedEntry> trusted_;
+    std::map<std::string, AudioChoices> audio_;
 };
 
 }  // namespace fd

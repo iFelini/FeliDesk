@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!-- FeliDesk mark, optical size for 16-30 px (tray, title bar, lists): same shape with a
-     fuller canvas, sharper ears and a larger pointer so that it stays readable. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-  <title>FeliDesk</title>
-  <path id="head" fill="#3379FF" d="M3.2 1.3 L8.4 5.4 Q12 4.4 15.6 5.4 L20.8 1.3 C21.8 0.6 23 1.2 23 2.5 V13.2 C23 19.2 18.1 23 12 23 C5.9 23 1 19.2 1 13.2 V2.5 C1 1.2 2.2 0.6 3.2 1.3 Z"/>
-  <path id="cursor" fill="#FFFFFF" d="M7.5 8.4 L18.6 13.5 L13.8 14.8 L12.2 19.6 Z"/>
-</svg>

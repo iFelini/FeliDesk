@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.6.0 LANGUAGES C CXX RC)
+project(FeliDesk VERSION 1.7.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "FeliDesk targets Windows x64 and is built with MSVC.")
@@ -86,7 +86,7 @@ add_library(fd_core STATIC ${FD_CORE_SOURCES})
 fd_target(fd_core)
 target_link_libraries(fd_core PUBLIC LibDataChannel::LibDataChannelStatic LibJuice::LibJuiceStatic opus mbedtls
   d3d11 dxgi dxguid mf mfplat mfuuid wmcodecdspuuid strmiids ole32 oleaut32 propsys avrt winmm
-  bcrypt crypt32 ws2_32 iphlpapi shell32 shlwapi user32 gdi32 advapi32 windowscodecs winhttp)
+  bcrypt crypt32 ws2_32 iphlpapi shell32 shlwapi user32 gdi32 advapi32 windowscodecs winhttp mmdevapi version)
 
 file(GLOB FD_UI_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp)
 add_library(fd_ui STATIC ${FD_UI_SOURCES})

@@ -1,35 +1,34 @@
-"""Builds every FeliDesk icon from the two SVG drawings in resources/logo.
+"""Builds every FeliDesk icon from the drawing in resources/logo.
 
     python scripts/make_icon.py            writes the PNG set, the .ico and the C++ paths
-    python scripts/make_icon.py --check    verifies that the files on disk are current and crisp
+    python scripts/make_icon.py --check    verifies that the files on disk are current
 
-Each size is rasterised directly from the vector paths (never by resizing a bitmap):
-  * the outline is fitted to the pixel grid, so the straight sides have hard edges;
-  * anti-aliasing is exact area coverage (no resampling filter, hence no halos);
-  * 16-30 px use the optical variant with a larger pointer.
+Each size is rasterised directly from the vector paths (never by resizing the finished icon):
+  * the outline is made thicker for the small sizes, where the drawn one would fade away;
+  * the flat bottom of the head is placed on a pixel boundary, so it stays sharp;
+  * anti-aliasing is area coverage of a much larger rendering (no halos).
 
 Requires Pillow."""
 import io
-import math
 import re
 import struct
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGO = ROOT / "resources" / "logo"
-SMALL_UP_TO = 30
 # Windows asks for these at 100-300 % scaling (title bar, tray, taskbar, shell, toasts).
 ICO_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 56, 60, 64, 72, 80, 96, 128, 256]
 PNG_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024]
-SUBSAMPLES = 32  # scan lines per pixel row
+# outline width, in drawing units, up to each size; larger icons use the drawn width
+OPTICAL = [(20, 92), (32, 74), (48, 60), (64, 52)]
 
 
 def parse_path(data):
-    """SVG path (absolute M L V C Q Z) -> polygon."""
+    """SVG path (absolute M L H V C Q Z) -> polygon."""
     tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", data)
     points, i, command = [], 0, None
     x = y = 0.0
@@ -51,6 +50,9 @@ def parse_path(data):
             points.append((x, y))
         elif command == "V":
             y = number()
+            points.append((x, y))
+        elif command == "H":
+            x = number()
             points.append((x, y))
         elif command in ("C", "Q"):
             p0 = (x, y)
@@ -75,97 +77,76 @@ def parse_path(data):
     return points
 
 
-def load(name):
-    tree = ET.parse(LOGO / name)
+def load():
+    tree = ET.parse(LOGO / "felidesk.svg")
     shapes = {}
     for element in tree.getroot():
         if element.tag.endswith("path"):
-            colour = element.attrib["fill"].lstrip("#")
-            shapes[element.attrib["id"]] = {
-                "d": element.attrib["d"],
-                "points": parse_path(element.attrib["d"]),
-                "rgb": tuple(int(colour[i:i + 2], 16) for i in (0, 2, 4)),
+            a = element.attrib
+            shapes[a["id"]] = {
+                "d": a["d"],
+                "points": parse_path(a["d"]),
+                "fill": rgb(a["fill"]),
+                "stroke": rgb(a["stroke"]) if "stroke" in a else None,
+                "width": float(a.get("stroke-width", 0)),
             }
     return shapes
 
 
-def fit(shapes, size):
-    """Maps the 24-unit drawing to `size` pixels with the outline on whole pixels."""
-    xs = [p[0] for p in shapes["head"]["points"]]
-    ys = [p[1] for p in shapes["head"]["points"]]
-    scale = size / 24
-    left = max(0, math.floor(min(xs) * scale + 0.5))
-    right = size - left  # keeps the head exactly symmetrical
-    top = max(0, math.floor(min(ys) * scale + 0.5))
-    bottom = min(size, math.floor(max(ys) * scale + 0.5))
-    kx = (right - left) / (max(xs) - min(xs))
-    ky = (bottom - top) / (max(ys) - min(ys))
-
-    def place(points):
-        return [(left + (x - min(xs)) * kx, top + (y - min(ys)) * ky) for x, y in points]
-
-    placed = {name: place(shape["points"]) for name, shape in shapes.items()}
-    if size <= SMALL_UP_TO:
-        # put the tip of the pointer on a pixel corner, where it stays sharp
-        tip_x, tip_y = placed["cursor"][0]
-        dx, dy = math.floor(tip_x + 0.5) - tip_x, math.floor(tip_y + 0.5) - tip_y
-        placed["cursor"] = [(x + dx, y + dy) for x, y in placed["cursor"]]
-    return placed, (left, top, right, bottom)
+def rgb(colour):
+    colour = colour.lstrip("#")
+    return tuple(int(colour[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def coverage(polygon, size):
-    """Fraction of every pixel covered by the polygon (even-odd rule)."""
-    edges = []
-    for i, (x0, y0) in enumerate(polygon):
-        x1, y1 = polygon[(i + 1) % len(polygon)]
-        if y0 != y1:
-            edges.append((x0, y0, x1, y1) if y0 < y1 else (x1, y1, x0, y0))
-    result = []
-    weight = 1 / SUBSAMPLES
-    for row in range(size):
-        full = [0.0] * (size + 1)  # difference array of completely covered pixels
-        part = [0.0] * size
-        near = [e for e in edges if e[3] > row and e[1] < row + 1]
-        for sub in range(SUBSAMPLES):
-            y = row + (sub + 0.5) * weight
-            crossings = sorted(x0 + (y - y0) * (x1 - x0) / (y1 - y0)
-                               for x0, y0, x1, y1 in near if y0 <= y < y1)
-            for a, b in zip(crossings[::2], crossings[1::2]):
-                a, b = max(0.0, a), min(float(size), b)
-                if b - a <= 1e-9:
-                    continue
-                ia, ib = int(a), int(b)
-                if ia == ib:
-                    part[ia] += (b - a) * weight
-                    continue
-                part[ia] += (ia + 1 - a) * weight
-                if ib < size:
-                    part[ib] += (b - ib) * weight
-                full[ia + 1] += weight
-                full[ib] -= weight
-        running, line = 0.0, []
-        for x in range(size):
-            running += full[x]
-            line.append(min(1.0, max(0.0, running + part[x])))
-        result.append(line)
-    return result
+def bounds(points, width):
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    half = width / 2
+    return min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half
 
 
 def render(size):
-    shapes = load("felidesk-small.svg" if size <= SMALL_UP_TO else "felidesk.svg")
-    placed, bounds = fit(shapes, size)
-    head = coverage(placed["head"], size)
-    cursor = coverage(placed["cursor"], size)
-    blue, white = shapes["head"]["rgb"], shapes["cursor"]["rgb"]
-    pixels = bytearray()
-    for y in range(size):
-        for x in range(size):
-            alpha = head[y][x]
-            mix = min(1.0, cursor[y][x] / alpha) if alpha > 0 else 0.0
-            # fully transparent pixels keep the brand colour: resamplers then add no dark fringe
-            pixels.extend(round(blue[c] + (white[c] - blue[c]) * mix) for c in range(3))
-            pixels.append(round(alpha * 255))
-    return Image.frombytes("RGBA", (size, size), bytes(pixels)), bounds
+    shapes = load()
+    head = shapes["head"]
+    width = next((w for limit, w in OPTICAL if size <= limit), head["width"])
+    left, top, right, bottom = bounds(head["points"], width)
+    scale = size / max(right - left, bottom - top)
+    dx = (size - (right - left) * scale) / 2 - left * scale
+    # centred, with the bottom edge on a whole pixel
+    dy = round((size + (bottom - top) * scale) / 2) - bottom * scale
+    fine = 8 if size <= 256 else 4
+
+    def place(points):
+        return [((x * scale + dx) * fine, (y * scale + dy) * fine) for x, y in points]
+
+    blue, white = head["stroke"], head["fill"]
+    image = Image.new("RGBA", (size * fine, size * fine), blue + (0,))
+    draw = ImageDraw.Draw(image)
+    outline = place(head["points"])
+    draw.polygon(outline, fill=white + (255,))
+    radius = width * scale * fine / 2
+    previous = outline[-1]
+    for point in outline:
+        draw.line([previous, point], fill=blue + (255,), width=max(1, round(radius * 2)))
+        draw.ellipse([point[0] - radius, point[1] - radius, point[0] + radius, point[1] + radius],
+                     fill=blue + (255,))
+        previous = point
+    for name in ("eye-left", "eye-right"):
+        points = shapes[name]["points"]
+        if size <= 32:  # a little larger, so that they do not vanish
+            cx = sum(bounds(points, 0)[0::2]) / 2
+            cy = sum(bounds(points, 0)[1::2]) / 2
+            points = [(cx + (x - cx) * 1.15, cy + (y - cy) * 1.1) for x, y in points]
+        draw.polygon(place(points), fill=shapes[name]["fill"] + (255,))
+    small = image.resize((size, size), Image.Resampling.BOX)
+    # fully transparent pixels keep the brand colour: resamplers then add no dark fringe
+    clear = Image.new("RGBA", small.size, blue + (0,))
+    small = Image.composite(small, clear, small.getchannel("A").point(lambda a: 255 if a else 0))
+
+    def at(x, y):
+        return int(x * scale + dx), int(y * scale + dy)
+
+    return small, at
 
 
 def ico_bitmap(image):
@@ -204,45 +185,79 @@ def build_ico(images):
 
 
 def cpp_header():
-    shapes = load("felidesk.svg")
+    shapes = load()
+    head = shapes["head"]
+    left, top, right, bottom = bounds(head["points"], head["width"])
+    scale = 24 / max(right - left, bottom - top)
+    dx = (24 - (right - left) * scale) / 2 - left * scale
+    dy = (24 - (bottom - top) * scale) / 2 - top * scale
+
+    def grid(d):
+        """The path moved onto the 24 unit grid, using only M L C Q Z."""
+        tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", d)
+        out, i, command, x, y = [], 0, None, 0.0, 0.0
+        take = {"M": 1, "L": 1, "C": 3, "Q": 2}
+        while i < len(tokens):
+            if tokens[i].isalpha():
+                command = tokens[i]
+                i += 1
+                if command == "Z":
+                    out.append("Z")
+                    continue
+            if command in ("H", "V"):
+                value = float(tokens[i])
+                i += 1
+                x, y = (value, y) if command == "H" else (x, value)
+                out.append(f"L{x * scale + dx:.3f} {y * scale + dy:.3f}")
+                continue
+            parts = []
+            for _ in range(take[command]):
+                x, y = float(tokens[i]), float(tokens[i + 1])
+                i += 2
+                parts.append(f"{x * scale + dx:.3f} {y * scale + dy:.3f}")
+            out.append(command + " ".join(parts))
+        return " ".join(out)
+
+    eyes = grid(shapes["eye-left"]["d"]) + " " + grid(shapes["eye-right"]["d"])
     return (
         "// Generated by scripts/make_icon.py from resources/logo/felidesk.svg. Do not edit.\n"
         "#pragma once\n\n"
         "namespace fd::ui::icon {\n\n"
-        "// FeliDesk mark on a 24 x 24 grid: draw the head in blue, then the pointer in white.\n"
-        f'inline constexpr const char* kLogo =\n    "{shapes["head"]["d"]}";\n'
-        f'inline constexpr const char* kLogoCursor =\n    "{shapes["cursor"]["d"]}";\n\n'
+        "// FeliDesk mark on a 24 x 24 grid: fill the head in white, outline it in blue, then\n"
+        "// fill the eyes in blue (Canvas::logo).\n"
+        f'inline constexpr const char* kLogo =\n    "{grid(head["d"])}";\n'
+        f'inline constexpr const char* kLogoEyes =\n    "{eyes}";\n'
+        f"inline constexpr float kLogoOutline = {head['width'] * scale:.3f}f;  // width, in grid units\n\n"
         "}  // namespace fd::ui::icon\n")
 
 
-def verify_crisp(images):
-    """The straight sides must be hard edges and the outline symmetrical at every size."""
+def verify(rendered):
+    """Transparent corners, a white face, blue eyes and the full width used, at every size."""
+    shapes = load()
     problems = []
-    for size in sorted(images):
-        image = images[size]
-        _, (left, top, right, bottom) = render_cache[size]
-        a = image.getchannel("A").load()
-        y = (top + bottom) // 2
-        if a[left, y] != 255 or a[right - 1, y] != 255:
-            problems.append(f"{size}px: side pixels are not opaque")
-        if (left > 0 and a[left - 1, y] != 0) or (right < size and a[right, y] != 0):
-            problems.append(f"{size}px: side edges bleed outside the pixel grid")
-        worst = max(abs(a[x, row] - a[size - 1 - x, row]) for row in range(size) for x in range(size // 2))
-        if worst > 2:
-            problems.append(f"{size}px: outline asymmetry {worst}")
+    for size, (image, at) in sorted(rendered.items()):
+        pixels = image.load()
+        if any(pixels[x, y][3] for x in (0, size - 1) for y in (0, size - 1)):
+            problems.append(f"{size}px: corners are not transparent")
+        face = pixels[at(560, 640)]
+        if min(face[:3]) < 250 or face[3] != 255:
+            problems.append(f"{size}px: the face is not white ({face})")
+        for x, y in ((367, 647), (751, 625)):
+            eye = pixels[at(x, y)]
+            if eye[2] < 200 or eye[0] > 150:
+                problems.append(f"{size}px: an eye does not read as blue ({eye})")
+        box = image.getchannel("A").point(lambda a: 255 if a > 127 else 0).getbbox()
+        if box is None or box[2] - box[0] < size - 2:
+            problems.append(f"{size}px: the drawing does not fill the icon ({box})")
     return problems
-
-
-render_cache = {}
 
 
 def main():
     check = "--check" in sys.argv[1:]
     sizes = sorted(set(ICO_SIZES) | set(PNG_SIZES))
-    for size in sizes:
-        render_cache[size] = render(size)
-    images = {size: render_cache[size][0] for size in sizes}
-    problems = verify_crisp(images)
+    rendered = {size: render(size) for size in sizes}
+    images = {size: rendered[size][0] for size in sizes}
+    problems = verify(rendered)
 
     outputs = {ROOT / "resources" / "felidesk.ico": build_ico(images),
                ROOT / "src" / "ui" / "logo_paths.h": cpp_header().encode()}

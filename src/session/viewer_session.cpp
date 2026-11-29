@@ -21,6 +21,10 @@ ViewerSession::ViewerSession(SessionServices& services, ConnectRequest request, 
     preferences_.fps = s.fps;
     preferences_.hevc = s.preferHevc;
     preferences_.audio = s.playAudio;
+    if (const auto saved = services_.config().audioChoices(peerId_)) {
+        audioChoices_ = *saved;
+        preferences_.audio = !saved->muted;
+    }
     preferences_.clipboard = s.syncClipboard;
     receiver_ = std::make_unique<video::VideoReceiver>([this] { send({{"t", "keyframe"}}); },
                                                        [this] { send({{"t", "loss"}}); });
@@ -56,6 +60,11 @@ ViewerSnapshot ViewerSession::snapshot() const {
     s.permissions = granted_;
     s.viewOnly = request_.viewOnly;
     s.hostSupportsHevc = hevcHost_;
+    s.volume = audioChoices_.volume;
+    s.mixerSupported = mixerHost_;
+    s.apps = apps_;
+    for (auto& app : s.apps)
+        if (auto it = audioChoices_.apps.find(app.id); it != audioChoices_.apps.end()) app.choice = it->second;
     s.videoError = videoError_;
     s.monitors = monitors_;
     s.preferences = preferences_;
@@ -316,6 +325,20 @@ void ViewerSession::onControl(const Json& m) {
         }
         applyLocalServices();
         services_.changed();
+    } else if (type == "apps") {
+        std::vector<RemoteApp> apps;
+        if (m.contains("list") && m["list"].is_array())
+            for (const Json& e : m["list"]) {
+                if (apps.size() >= 64) break;
+                if (!e.is_object()) continue;
+                RemoteApp app{e.value("id", ""), e.value("name", "").substr(0, 80), e.value("active", false), {}};
+                if (!app.id.empty() && app.id.size() <= 260) apps.push_back(std::move(app));
+            }
+        {
+            std::lock_guard lock(mutex_);
+            apps_ = std::move(apps);
+        }
+        services_.changed();
     } else if (type == "layout") {
         hostLayout_ = m.value("id", 0u);
         services_.changed();
@@ -339,6 +362,8 @@ void ViewerSession::onAccepted(const Json& m) {
         hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
         if (token && token->size() == 32) token_ = *token;
         hostMotion_ = m.value("motion", false);
+        mixerHost_ = m.value("mixer", false);
+        apps_.clear();
         hostLayout_ = m.value("layout", 0u);
         videoError_ = false;
         if (!reconnect) activeSince_ = steadyMs();
@@ -355,6 +380,8 @@ void ViewerSession::onAccepted(const Json& m) {
         s["t"] = "settings";
         return s;
     }());
+    sendMix();
+    if (watchingApps_ && mixerHost_) send({{"t", "mixer"}, {"watch", true}});
     services_.config().recordConnection(peerId_, peerName_, base64Encode(peerKey_));
     services_.changed();
 }
@@ -372,6 +399,7 @@ void ViewerSession::applyLocalServices() {
         std::lock_guard lock(mutex_);
         if (p.audio && prefs.audio) {
             if (!player_) player_ = std::make_shared<audio::AudioPlayer>();
+            player_->setGain(audioChoices_.volume * audioChoices_.volume);
         } else {
             old = std::move(player_);
         }
@@ -421,6 +449,68 @@ void ViewerSession::setPreferences(const StreamPreferences& preferences) {
             s->send(j);
         }
         s->services_.changed();
+    });
+}
+
+void ViewerSession::setVolume(float volume) {
+    {
+        std::lock_guard lock(mutex_);
+        audioChoices_.volume = std::clamp(volume, 0.0f, 1.0f);
+        if (player_) player_->setGain(audioChoices_.volume * audioChoices_.volume);
+    }
+    services_.changed();
+}
+
+void ViewerSession::setAppVolume(const std::string& id, const AppVolume& volume) {
+    {
+        std::lock_guard lock(mutex_);
+        AppVolume v = volume;
+        v.volume = std::clamp(v.volume, 0.0f, 1.0f);
+        if (v.isDefault())
+            audioChoices_.apps.erase(id);
+        else if (audioChoices_.apps.size() < 64 || audioChoices_.apps.count(id))
+            audioChoices_.apps[id] = v;
+    }
+    std::weak_ptr<ViewerSession> weak = self();
+    services_.executor().post([weak] {
+        if (auto s = weak.lock(); s && s->state_ == ViewerState::Active) s->sendMix();
+    });
+    services_.changed();
+}
+
+void ViewerSession::sendMix() {
+    Json apps = Json::array();
+    {
+        std::lock_guard lock(mutex_);
+        if (!mixerHost_) return;
+        for (const auto& [id, v] : audioChoices_.apps)
+            apps.push_back({{"id", id}, {"volume", v.volume}, {"muted", v.muted}});
+    }
+    send({{"t", "mix"}, {"apps", std::move(apps)}});
+}
+
+void ViewerSession::watchApps(bool watch) {
+    std::weak_ptr<ViewerSession> weak = self();
+    services_.executor().post([weak, watch] {
+        auto s = weak.lock();
+        if (!s) return;
+        s->watchingApps_ = watch;
+        if (s->state_ == ViewerState::Active && s->mixerHost_) s->send({{"t", "mixer"}, {"watch", watch}});
+    });
+}
+
+void ViewerSession::saveAudioChoices() {
+    std::weak_ptr<ViewerSession> weak = self();
+    services_.executor().post([weak] {
+        auto s = weak.lock();
+        if (!s) return;
+        AudioChoices choices;
+        {
+            std::lock_guard lock(s->mutex_);
+            s->audioChoices_.muted = !s->preferences_.audio;
+            choices = s->audioChoices_;
+        }
+        s->services_.config().setAudioChoices(s->peerId_, std::move(choices));
     });
 }
 

@@ -136,6 +136,24 @@ void Config::load() {
         read(d, "lastConnected", e.lastConnected);
         if (!e.id.empty()) devices_.push_back(std::move(e));
     }
+    const Json audio = root.value("audio", Json::object());
+    for (const auto& [id, a] : audio.items()) {
+        if (!a.is_object() || audio_.size() >= 100) continue;
+        AudioChoices choices;
+        read(a, "volume", choices.volume);
+        read(a, "muted", choices.muted);
+        choices.volume = std::clamp(choices.volume, 0.0f, 1.0f);
+        const Json apps = a.value("apps", Json::object());
+        for (const auto& [app, v] : apps.items()) {
+            if (!v.is_object() || choices.apps.size() >= 64) continue;
+            AppVolume volume;
+            read(v, "volume", volume.volume);
+            read(v, "muted", volume.muted);
+            volume.volume = std::clamp(volume.volume, 0.0f, 1.0f);
+            choices.apps[app] = volume;
+        }
+        audio_[id] = std::move(choices);
+    }
     // The authorisation list is sealed with DPAPI so it cannot be edited as plain text.
     std::string sealed;
     read(root, "trustedSealed", sealed);
@@ -200,6 +218,13 @@ void Config::save() {
                                {"favorite", d.favorite},
                                {"lastConnected", d.lastConnected}});
         root["devices"] = std::move(devices);
+        Json audio = Json::object();
+        for (const auto& [id, choices] : audio_) {
+            Json apps = Json::object();
+            for (const auto& [app, v] : choices.apps) apps[app] = {{"volume", v.volume}, {"muted", v.muted}};
+            audio[id] = {{"volume", choices.volume}, {"muted", choices.muted}, {"apps", std::move(apps)}};
+        }
+        root["audio"] = std::move(audio);
         Json trusted = Json::array();
         for (const auto& t : trusted_)
             trusted.push_back({{"publicKey", t.publicKey},
@@ -263,6 +288,26 @@ void Config::removeDevice(const std::string& id) {
     {
         std::lock_guard lock(mutex_);
         std::erase_if(devices_, [&](const auto& d) { return d.id == id; });
+        audio_.erase(id);
+    }
+    save();
+}
+
+std::optional<AudioChoices> Config::audioChoices(const std::string& deviceId) const {
+    std::lock_guard lock(mutex_);
+    auto it = audio_.find(deviceId);
+    if (it == audio_.end()) return std::nullopt;
+    return it->second;
+}
+
+void Config::setAudioChoices(const std::string& deviceId, AudioChoices choices) {
+    std::erase_if(choices.apps, [](const auto& a) { return a.second.isDefault(); });
+    {
+        std::lock_guard lock(mutex_);
+        if (!choices.muted && choices.volume >= 0.999f && choices.apps.empty())
+            audio_.erase(deviceId);
+        else
+            audio_[deviceId] = std::move(choices);
     }
     save();
 }

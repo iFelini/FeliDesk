@@ -73,6 +73,8 @@ public:
     bool checkbox(const std::string& id, const Rect& r, std::wstring_view label, bool value);
     int segmented(const std::string& id, const Rect& r, const std::vector<std::wstring>& labels, int current,
                   bool enabled = true);
+    // A horizontal slider from 0 to 1, in steps of 1%; returns true when the value changed.
+    bool slider(const std::string& id, const Rect& r, float& value, bool enabled = true);
     // Returns true when Enter is pressed inside the field.
     bool textInput(const std::string& id, const Rect& r, std::wstring& value, const TextOptions& options);
     void tooltip(const Rect& r, std::wstring_view text);

@@ -1,6 +1,7 @@
 #include "ui/widgets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 
 #include "core/util.h"
@@ -430,6 +431,40 @@ bool Ui::textInput(const std::string& id, const Rect& r, std::wstring& value, co
     }
     c.popClip();
     return enter;
+}
+
+bool Ui::slider(const std::string& id, const Rect& r, float& value, bool enabled) {
+    interactive_.push_back(r);
+    const bool focused = enabled && focusable(id, r);
+    const bool hover = enabled && hovered(r);
+    if (hover) cursor_ = LoadCursorW(nullptr, IDC_HAND);
+    if (hover && in.pressed) active_ = focus_ = id;
+    const bool held = enabled && active_ == id && (in.down || in.released);
+    const Rect track{r.x + 8, r.cy() - 2.5f, std::max(1.0f, r.w - 16), 5};
+    float wanted = value;
+    if (held) wanted = std::clamp((in.x - track.x) / track.w, 0.0f, 1.0f);
+    if (focused)
+        for (const KeyEvent& k : in.keys) {
+            if (k.vk == VK_LEFT || k.vk == VK_DOWN) wanted = std::max(0.0f, wanted - 0.05f);
+            if (k.vk == VK_RIGHT || k.vk == VK_UP) wanted = std::min(1.0f, wanted + 0.05f);
+            if (k.vk == VK_HOME) wanted = 0.0f;
+            if (k.vk == VK_END) wanted = 1.0f;
+        }
+    wanted = std::round(wanted * 100) / 100;
+    bool changed = std::abs(wanted - value) > 0.001f;
+    if (changed && in.remote && !remoteMayUse(id)) {
+        refuse();
+        changed = false;
+    }
+    if (changed) value = wanted;
+    if (!enabled) c.pushOpacity(0.42f);
+    c.fill(track, kChipHover, 2.5f);
+    if (value > 0) c.fill({track.x, track.y, track.w * value, track.h}, Color(kBlue), 2.5f);
+    const float knob = track.x + track.w * value;
+    c.circle(knob, track.cy(), held || hover ? 8.0f : 7.0f, Color(kWhite));
+    if (focused && keyboardNav_) c.ring(knob, track.cy(), 11, Color(kBlue), 2);
+    if (!enabled) c.popOpacity();
+    return changed;
 }
 
 void Ui::tooltip(const Rect& r, std::wstring_view text) {

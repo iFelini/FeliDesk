@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.6.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.6.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.7.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.7.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -110,7 +110,7 @@ controllato, come chi vi è seduto davanti. FeliDesk non lo impedisce.
 | Monitor (se più di uno) | Sceglie lo schermo remoto |
 | Freccia / occhio | Controllo completo o sola visualizzazione |
 | Cursori | Qualità (Auto, Fluida, Nitida, Risparmio), risoluzione, 30/60/120/144 fps, H.265 se disponibile |
-| Altoparlante | Audio remoto |
+| Altoparlante | **Volume**: volume generale e mixer delle applicazioni (vedi sotto) |
 | Appunti | Appunti condivisi (testo e immagini) |
 | Chat | Messaggi |
 | Cartella | **File**: trasferimenti, PC remoto e cartella condivisa |
@@ -129,6 +129,26 @@ versione 1.1.0.
 
 Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati al remoto.
 **Ctrl+Alt+Canc** non può essere inviato.
+
+### Volume e mixer
+
+Il pulsante con l'altoparlante apre il riquadro del volume. Tutto quello che regoli cambia **solo
+quello che senti tu**: al PC controllato si continua a sentire come prima.
+
+- **Volume generale:** cursore e tasto per togliere l'audio.
+- **Mixer applicazioni:** si espande e mostra le applicazioni che usano l'audio sul PC remoto (il
+  punto verde indica quelle che stanno suonando), ognuna con il suo cursore e il suo muto.
+
+Le scelte vengono ricordate per quel computer e applicate alle connessioni successive. Da sapere:
+
+- il mixer richiede la versione 1.7.0 su entrambi i PC e un Windows capace di catturare le singole
+  applicazioni (provato su Windows 11); altrimenti resta il volume generale;
+- se chi è al PC controllato abbassa o silenzia un'applicazione nel mixer di Windows, la senti
+  abbassata o muta anche tu;
+- mentre qualche applicazione è regolata, i **suoni di sistema** di Windows non vengono trasmessi;
+- un programma avviato da un altro che sta usando l'audio condivide con quello la stessa voce
+  (per esempio "Discord + Firefox");
+- le applicazioni compaiono quando Windows le elenca nel proprio mixer.
 
 ### Layout di tastiera diversi
 

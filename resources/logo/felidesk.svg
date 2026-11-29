@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- FeliDesk mark, master drawing: a screen shaped like a cat's head with a pointer.
-     Original artwork. Source of every icon and of the in-app logo (scripts/make_icon.py).
-     Used for sizes of 32 px and above; felidesk-small.svg covers the smaller ones.
-     Path commands are limited to M L V C Q Z, which the application also understands. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="256" height="256">
+<!-- FeliDesk mark, master drawing: a white cat's head with a blue outline and two eyes.
+     Artwork supplied by the owner of FeliDesk. Source of every icon and of the in-app logo
+     (scripts/make_icon.py), which thickens the outline for the small sizes.
+     Path commands are limited to M L H V C Q Z. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1036 974" width="1036" height="974" fill="none">
   <title>FeliDesk</title>
-  <path id="head" fill="#3379FF" d="M3.45 2.25 L8.6 5.75 Q12 4.8 15.4 5.75 L20.55 2.25 C21.4 1.68 22.3 2.12 22.3 3.15 V13.4 C22.3 18.9 17.7 22.2 12 22.2 C6.3 22.2 1.7 18.9 1.7 13.4 V3.15 C1.7 2.12 2.6 1.68 3.45 2.25 Z"/>
-  <path id="cursor" fill="#FFFFFF" d="M9.195 9.79 L16.855 13.51 Q17.35 13.75 16.817 13.887 L13.741 14.675 Q13.45 14.75 13.355 15.035 L12.292 18.223 Q12.15 18.65 11.99 18.229 L8.895 10.064 Q8.7 9.55 9.195 9.79 Z"/>
+  <path id="head" d="M410 360C364 299 310 237 269 237C205 235 131 408 157 520C105 568 66 634 67 694C65 813 181 891 350 892H699C866 892 965 786 965 638C965 584 953 531 929 487C952 391 941 246 912 156C894 98 872 69 842 69C796 69 675 199 618 323C538 317 474 332 410 360Z" fill="#FFFFFF" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" stroke="#3379FF"/>
+  <path id="eye-left" d="M367 732C396.271 732 420 693.944 420 647C420 600.056 396.271 562 367 562C337.729 562 314 600.056 314 647C314 693.944 337.729 732 367 732Z" fill="#3379FF"/>
+  <path id="eye-right" d="M751 710C779.719 710 803 671.944 803 625C803 578.056 779.719 540 751 540C722.281 540 699 578.056 699 625C699 671.944 722.281 710 751 710Z" fill="#3379FF"/>
 </svg>

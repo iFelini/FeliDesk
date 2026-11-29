@@ -77,6 +77,11 @@
   rifiutato. Le versioni più vecchie o uguali non vengono proposte.
 - Chi possiede la chiave di firma può far installare qualsiasi programma a chi preme **Aggiorna**.
 
+## Audio
+- Con il permesso **Audio**, quando chi guarda apre il mixer riceve i nomi delle applicazioni che
+  usano l'audio sul PC controllato. Senza quel permesso non riceve né audio né nomi.
+- Le scelte del mixer cambiano solo ciò che viene inviato: non toccano il mixer di Windows.
+
 ## Dati ricevuti e librerie
 - I messaggi JSON ricevuti (server, avvio connessione, sessione, file, GitHub) sono limitati a 32
   livelli di annidamento prima di essere letti: oltre vengono ignorati. Fino alla 1.5.0 un messaggio

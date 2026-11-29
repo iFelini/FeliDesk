@@ -164,6 +164,7 @@ void SessionWindow::draw(Ui& ui) {
         popup(ui, s);
         toolbar(ui, s);
     }
+    syncAudio(s, ui.in.down);
     if (s.videoError && s.state == ViewerState::Active) {
         const Rect r{video_.cx() - 230, clientRect().h - 60, 460, 38};
         ui.c.fill(r, Color(kDanger, 0.92f), 19);
@@ -248,15 +249,11 @@ void SessionWindow::toolbar(Ui& ui, const ViewerSnapshot& s) {
     if (item("bar.quality", icon::kSliders, tr(L"Qualità video", L"Video quality"), popup_ == Popup::Quality))
         togglePopup(Popup::Quality);
     StreamPreferences prefs = s.preferences;
-    const bool audioOn = prefs.audio && s.permissions.audio;
+    const bool audioOn = prefs.audio && s.permissions.audio && s.volume > 0;
     if (item("bar.audio", audioOn ? icon::kVolume : icon::kVolumeOff,
-             !s.permissions.audio ? tr(L"Audio non consentito", L"Audio not allowed")
-             : audioOn            ? tr(L"Disattiva audio remoto", L"Mute remote audio")
-                                  : tr(L"Attiva audio remoto", L"Play remote audio"),
-             false, s.permissions.audio)) {
-        prefs.audio = !prefs.audio;
-        session_->setPreferences(prefs);
-    }
+             !s.permissions.audio ? tr(L"Audio non consentito", L"Audio not allowed") : tr(L"Volume", L"Volume"),
+             popup_ == Popup::Audio, s.permissions.audio))
+        togglePopup(Popup::Audio);
     const bool clipOn = prefs.clipboard && s.permissions.clipboard;
     if (item("bar.clip", icon::kClipboard,
              !s.permissions.clipboard ? tr(L"Appunti non consentiti", L"Clipboard not allowed")
@@ -311,6 +308,13 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
     if (popup_ == Popup::Monitors) h = 24 + s.monitors.size() * 48.0f;
     if (popup_ == Popup::Quality) w = 420, h = s.hostSupportsHevc ? 290.0f : 238.0f;
     if (popup_ == Popup::Keys) h = 380;  // fits the smallest window
+    if (popup_ == Popup::Audio) {
+        if (!s.permissions.audio) {
+            popup_ = Popup::None;
+            return;
+        }
+        w = 380, h = 148 + (mixerOpen_ ? 8 + mixerHeight(s) : 0);
+    }
     const Rect box{std::max(8.0f, areaW / 2 - w / 2), 70, w, h};
     chrome_.push_back(box);
     // The popup is drawn on top of everything below it and takes the mouse exclusively.
@@ -334,6 +338,8 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
                 popup_ = Popup::None;
             }
         }
+    } else if (popup_ == Popup::Audio) {
+        audioPopup(ui, in, s);
     } else if (popup_ == Popup::Quality) {
         auto row = [&](const wchar_t* title, const char* id, const std::vector<std::wstring>& labels, int current) {
             c.text(title, in.takeTop(18, 4), {12, Weight::Light, kTextDim});
@@ -410,6 +416,98 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
                in, {11.5f, Weight::Light, kTextDim, Align::Center, Align::Center, true});
     }
     ui.leavePopup();
+}
+
+// The height of the list of applications, scrolling when the window is too small for all.
+float SessionWindow::mixerHeight(const ViewerSnapshot& s) const {
+    if (!s.mixerSupported || s.apps.empty()) return 48;
+    const float room = std::max(124.0f, clientRect().h - 70 - 148 - 8 - 16);
+    return std::min(room, s.apps.size() * 62.0f);
+}
+
+// Volume of the remote computer as heard here: everything, and application by application.
+void SessionWindow::audioPopup(Ui& ui, Rect in, const ViewerSnapshot& s) {
+    Canvas& c = ui.c;
+    StreamPreferences prefs = s.preferences;
+    auto percent = [](float v) { return std::to_wstring(static_cast<int>(v * 100 + 0.5f)) + L"%"; };
+    // mute button, slider and value on one line; returns whether the button was pressed
+    auto line = [&](const std::string& id, Rect r, float& value, bool muted, bool& moved) {
+        const Rect button = r.takeLeft(36, 8);
+        const Rect number = r.takeRight(44, 4);
+        const bool pressed = ui.iconButton(id + ".mute", {button.x, button.cy() - 17, 34, 34},
+                                           muted || value <= 0 ? icon::kVolumeOff : icon::kVolume,
+                                           muted ? tr(L"Riattiva", L"Unmute") : tr(L"Disattiva", L"Mute"),
+                                           muted ? ButtonKind::Light : ButtonKind::Ghost);
+        if (muted) c.pushOpacity(0.45f);
+        moved = ui.slider(id + ".level", r, value);
+        if (muted) c.popOpacity();
+        c.text(muted ? tr(L"muto", L"muted") : percent(value), number,
+               {12, Weight::Medium, muted ? kTextDim : kText, Align::End});
+        return pressed;
+    };
+
+    c.text(tr(L"Volume generale", L"Main volume"), in.takeTop(18, 6), {12, Weight::Light, kTextDim});
+    float volume = s.volume;
+    bool moved = false;
+    const bool mute = line("popup.audio", in.takeTop(36, 4), volume, !prefs.audio, moved);
+    if (moved) session_->setVolume(volume), audioDirty_ = true;
+    if (mute || (moved && !prefs.audio)) {
+        prefs.audio = mute ? !prefs.audio : true;  // moving the slider also unmutes
+        session_->setPreferences(prefs);
+        audioDirty_ = true;
+    }
+    c.text(tr(L"Cambia solo quello che senti tu.", L"Only changes what you hear."), in.takeTop(16, 8),
+           {11.5f, Weight::Light, kTextDim, Align::Center});
+    if (ui.button("popup.mixer.toggle", in.takeTop(36, 8), tr(L"Mixer applicazioni", L"Application mixer"),
+                  mixerOpen_ ? ButtonKind::Subtle : ButtonKind::Ghost,
+                  mixerOpen_ ? icon::kChevronUp : icon::kChevronDown)) {
+        mixerOpen_ = !mixerOpen_;
+        invalidate();
+    }
+    if (!mixerOpen_) return;
+    const Rect list{in.x, in.y, in.w, mixerHeight(s)};
+    if (!s.mixerSupported || s.apps.empty()) {
+        c.text(!s.mixerSupported
+                   ? tr(L"Sull'altro PC serve FeliDesk 1.7.0 o più recente e un Windows aggiornato.",
+                        L"The other PC needs FeliDesk 1.7.0 or later and an up to date Windows.")
+                   : tr(L"Nessuna applicazione sta usando l'audio.", L"No application is using audio."),
+               list, {11.5f, Weight::Light, kTextSoft, Align::Center, Align::Center, true});
+        return;
+    }
+    const float offset = ui.beginScroll("popup.mixer", list);
+    float y = list.y - offset;
+    for (const RemoteApp& app : s.apps) {
+        Rect row{list.x, y, list.w - 8, 62};
+        y += 62;
+        if (row.bottom() < list.y || row.y > list.bottom()) continue;
+        Rect title = row.takeTop(20, 2);
+        if (app.active) c.circle(title.right() - 6, title.cy(), 4, Color(kSuccess));
+        title.w -= 18;
+        c.pushClip(title);
+        c.text(widen(app.name), {title.x + 2, title.y, 1000, title.h}, {12.5f, Weight::Medium});
+        c.popClip();
+        AppVolume choice = app.choice;
+        bool changed = false;
+        const bool pressed = line("popup.app." + app.id, row.takeTop(36), choice.volume, choice.muted, changed);
+        if (pressed) choice.muted = !choice.muted;
+        if (changed) choice.muted = false;
+        if (pressed || changed) session_->setAppVolume(app.id, choice), audioDirty_ = true;
+    }
+    ui.endScroll(s.apps.size() * 62.0f);
+}
+
+// The list of applications is asked for only while it is on screen; the choices are saved
+// when the slider is let go.
+void SessionWindow::syncAudio(const ViewerSnapshot& s, bool mouseDown) {
+    const bool watch = s.state == ViewerState::Active && popup_ == Popup::Audio && mixerOpen_ && !collapsed_;
+    if (watch != watchingApps_) {
+        watchingApps_ = watch;
+        session_->watchApps(watch);
+    }
+    if (audioDirty_ && (!mouseDown || popup_ != Popup::Audio)) {
+        audioDirty_ = false;
+        session_->saveAudioChoices();
+    }
 }
 
 void SessionWindow::sidePanel(Ui& ui) {

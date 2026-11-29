@@ -1,4 +1,5 @@
 #include "ui/gfx.h"
+#include "ui/icons.h"
 
 #include <d2d1_3helper.h>
 
@@ -534,6 +535,15 @@ void Canvas::path(const char* data, const Rect& r, const Color& color, float str
     else
         dc_->DrawGeometry(g, brush(color), strokeWidth / s, round_.Get());
     dc_->SetTransform(old);
+}
+
+void Canvas::logo(const Rect& r) {
+    const float size = std::min(r.w, r.h);
+    // the outline is drawn a little heavier when the mark is small
+    const float heavier = size <= 30 ? 1.5f : size <= 40 ? 1.25f : 1.0f;
+    path(icon::kLogo, r, Color(theme::kWhite), 1, true);
+    path(icon::kLogo, r, Color(theme::kBlue), icon::kLogoOutline * heavier * size / 24);
+    path(icon::kLogoEyes, r, Color(theme::kBlue), 1, true);
 }
 
 void Canvas::bitmap(const uint8_t* bgra, int width, int height, const Rect& r) {
