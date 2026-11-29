@@ -3,6 +3,8 @@
 #pragma once
 #include "audio/audio.h"
 #include "input/injector.h"
+#include "input/power_guard.h"
+#include "input/remote_guard.h"
 #include "session/session.h"
 #include "video/host_pipeline.h"
 
@@ -20,6 +22,7 @@ struct HostSnapshot {
     uint64_t approvalDeadlineMs = 0;
     bool interrupted = false;  // connection lost, waiting for the viewer to come back
     video::PipelineStats video;
+    unsigned powerRefused = 0;  // remote attempts to shut down or suspend that were stopped
 };
 
 class HostSession : public SessionBase {
@@ -46,7 +49,7 @@ protected:
 private:
     std::shared_ptr<HostSession> self() { return std::static_pointer_cast<HostSession>(shared_from_this()); }
     void onControl(const Json& message);
-    void onInput(const uint8_t* data, size_t size);
+    void onInput(const uint8_t* data, size_t size, bool motion);
     void onHello(const Json& message);
     void onReveal(const Json& message);
     void onPake(const Json& message);
@@ -88,6 +91,14 @@ private:
     uint32_t frameId_ = 0;
     uint64_t inputWindow_ = 0;
     int inputCount_ = 0;
+    uint16_t motionSequence_ = 0;  // newest movement applied from the motion channel
+    bool motionSeen_ = false;
+    // present while the viewer may use mouse and keyboard; guarded by inputGate_
+    std::atomic<unsigned> powerRefused_{0};
+    std::unique_ptr<input::RemoteControlScope> control_;
+    std::unique_ptr<input::PowerGuard> power_;  // declared last: its threads stop first
+    void protectComputer(bool controlled);
+    void powerRefused();
 };
 
 }  // namespace fd

@@ -54,6 +54,7 @@ ViewerSnapshot ViewerSession::snapshot() const {
     s.monitors = monitors_;
     s.preferences = preferences_;
     s.activeSinceMs = activeSince_;
+    s.powerRefused = powerRefused_;
     return s;
 }
 
@@ -310,6 +311,13 @@ void ViewerSession::onControl(const Json& m) {
         }
         applyLocalServices();
         services_.changed();
+    } else if (type == "blocked") {
+        if (m.value("what", "") != "power") return;
+        {
+            std::lock_guard lock(mutex_);
+            ++powerRefused_;
+        }
+        services_.changed();
     } else if (type == "video_error") {
         {
             std::lock_guard lock(mutex_);
@@ -329,11 +337,13 @@ void ViewerSession::onAccepted(const Json& m) {
         // offer HEVC only when the host can encode it and this PC can decode it
         hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
         if (token && token->size() == 32) token_ = *token;
+        hostMotion_ = m.value("motion", false);
         videoError_ = false;
         if (!reconnect) activeSince_ = steadyMs();
     }
     receiver_->reset();
     attempt_ = 0;
+    buttonsHeld_ = 0;
     request_.secret.clear();  // not needed any more; reconnections use the token
     setState(ViewerState::Active);
     startServices(false);
@@ -432,7 +442,23 @@ bool ViewerSession::canControl() const {
 
 void ViewerSession::sendInput(const InputEvent& event) {
     if (!canControl()) return;
-    if (auto p = peer()) p->sendBinary(net::Chan::Input, &event, sizeof event);
+    auto p = peer();
+    if (!p) return;
+    InputEvent e = event;
+    const auto type = static_cast<InputType>(e.type);
+    if (type == InputType::MouseButton && e.data >= 0 && e.data <= 4) {
+        if (e.flags & kInputDown)
+            buttonsHeld_ |= 1u << e.data;
+        else
+            buttonsHeld_ &= ~(1u << e.data);
+    } else if (type == InputType::ReleaseAll) {
+        buttonsHeld_ = 0;
+    } else if (type == InputType::MouseMove && hostMotion_ && !buttonsHeld_) {
+        e.data = static_cast<int16_t>(++motionSequence_);
+        p->sendBinary(net::Chan::Motion, &e, sizeof e);
+        return;
+    }
+    p->sendBinary(net::Chan::Input, &e, sizeof e);
 }
 
 void ViewerSession::connectionLost(const std::string& why) {

@@ -1,5 +1,5 @@
-// Base class of all FeliDesk windows: DPI handling, custom frame, input delivery to the
-// immediate mode UI and protection against remotely injected input.
+// Base class of all FeliDesk windows: DPI handling, custom frame and input delivery to the
+// immediate mode UI, which marks what comes from a remote operator (see remote_policy.h).
 #pragma once
 #include <string>
 
@@ -36,9 +36,6 @@ public:
     void destroy();
     void bringToFront();
 
-    // True if the message is injected input aimed at a FeliDesk window (to be dropped).
-    static bool isRemoteInput(const MSG& message);
-
 protected:
     virtual void draw(Ui& ui) = 0;
     // Drawn straight into the back buffer before Direct2D (used for video).
@@ -47,6 +44,8 @@ protected:
     virtual void onDestroyed() {}
     virtual LRESULT handle(UINT message, WPARAM wParam, LPARAM lParam);
     void renderFrame();
+    // Whether the latest click or key press in this window came from the remote operator.
+    bool remoteInteraction() const { return remoteAction_; }
     float dpiScale() const { return canvas_.scale(); }
     Rect clientRect() const { return {0, 0, canvas_.width(), canvas_.height()}; }
     // Paints the signature warm-to-night background.
@@ -64,6 +63,9 @@ protected:
 private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
     LRESULT hitTest(LPARAM lParam);
+    void noteOrigin(UINT message);
+    bool remoteAction_ = false;
+    bool remoteKey_ = false;
     bool inFrame_ = false;
     bool tracking_ = false;
     bool timer_ = false;

@@ -3,6 +3,7 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/log.h"
 
@@ -12,6 +13,22 @@ namespace {
 constexpr int kMinBitrate = 600'000;
 constexpr int kMaxBitrate = 60'000'000;
 constexpr int kRefineFrames = 8;
+// Pacing: one encoding "token" accrues per frame interval. A frame may start slightly early
+// (kReadyTokens) so a source running at the target rate is never held back by jitter, and the
+// bucket keeps at most half a frame of credit, so the average never exceeds the target.
+constexpr double kReadyTokens = 0.9;
+constexpr double kMaxTokens = 1.5;
+// H.264 level 5.2, the highest that hardware decoders generally accept (macroblocks/s).
+constexpr int kH264MaxMacroblockRate = 2'073'600;
+
+// Refresh rate of a monitor; 60 if unknown.
+int refreshRate(const std::wstring& device) {
+    DEVMODEW mode{};
+    mode.dmSize = sizeof mode;
+    if (EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+        return static_cast<int>(mode.dmDisplayFrequency);
+    return 60;
+}
 
 double bitsPerPixel(Quality q) {
     switch (q) {
@@ -97,9 +114,15 @@ void HostPipeline::run() {
     StreamSettings s;
     int width = 0, height = 0, fps = 60, bitrate = 0, maxBitrate = 0;
     int autoHeight = 0;  // temporary resolution reduction in automatic mode
-    uint64_t due = 0, lastEncode = 0, lastRate = 0, holdUntil = 0, lowSince = 0, highSince = 0, retryAt = 0;
+    uint64_t lastEncode = 0, lastRate = 0, holdUntil = 0, lowSince = 0, highSince = 0, retryAt = 0;
+    uint64_t imageUs = 0;  // when the newest desktop image was acquired
+    double tokens = 1.0;
+    uint64_t refilled = steadyUs();
     bool pending = false, haveImage = false, forceGdi = false;
     int refine = 0, failures = 0, captureFailures = 0;
+    int fpsLimit = 0;  // set when this computer cannot sustain more than 60 frames per second
+    int slowSeconds = 0;
+    bool shortOfBandwidth = false;  // the limit above is only because of the network
     uint64_t statStart = steadyMs();
     int statFrames = 0;
     double encodeMs = 0;
@@ -121,8 +144,22 @@ void HostPipeline::run() {
             cap = cap ? std::min(cap, autoHeight) : autoHeight;
         }
         auto [w, h] = scaledSize(sw, sh, cap);
-        maxBitrate = std::clamp(static_cast<int>(double(w) * h * fps * bitsPerPixel(s.quality)), 1'200'000,
-                                kMaxBitrate);
+        // More than 60 frames per second only where it can be real: not above the monitor's
+        // refresh rate, within what H.264 decoders accept, and only with a GPU encoder.
+        if (fps > 60) {
+            fps = std::min(fps, std::max(60, refreshRate(capture->monitor().device)));
+            if (s.codec == Codec::H264)
+                fps = std::min(fps, std::max(60, kH264MaxMacroblockRate / (((w + 15) / 16) * ((h + 15) / 16))));
+            if (fpsLimit) fps = std::min(fps, fpsLimit);
+            if (!s.allowHardware) fps = 60;
+        }
+        auto budget = [&](int rate) {
+            // consecutive frames resemble each other more at high rates: less than linear
+            const double effective = rate <= 60 ? rate : 60 * std::pow(rate / 60.0, 0.65);
+            return std::clamp(static_cast<int>(double(w) * h * effective * bitsPerPixel(s.quality)), 1'200'000,
+                              kMaxBitrate);
+        };
+        maxBitrate = budget(fps);
         bitrate = bitrate ? std::clamp(bitrate, kMinBitrate, maxBitrate) : std::min(maxBitrate, maxBitrate * 3 / 4);
         EncoderConfig config;
         config.codec = s.codec;
@@ -140,6 +177,13 @@ void HostPipeline::run() {
             config.codec = s.codec = Codec::H264;
             encoder = VideoEncoder::create(capture->device(), config);
         }
+        if (fps > 60 && !encoder->hardware()) {
+            fps = config.fps = 60;
+            maxBitrate = budget(fps);
+            encoder.reset();
+            encoder = VideoEncoder::create(capture->device(), config);
+        }
+        slowSeconds = 0;
         width = w;
         height = h;
         ring.clear();
@@ -162,6 +206,10 @@ void HostPipeline::run() {
                 }
                 const bool monitorChanged = next.monitor != s.monitor || next.forceGdi != s.forceGdi;
                 if (next.quality != s.quality) autoHeight = bitrate = 0;
+                if (next.fps != s.fps || next.quality != s.quality || monitorChanged) {
+                    fpsLimit = 0;
+                    shortOfBandwidth = false;
+                }
                 s = next;
                 if (monitorChanged) capture.reset();
                 encoder.reset();
@@ -183,8 +231,17 @@ void HostPipeline::run() {
             }
 
             // pacing: never encode faster than the target frame rate
-            if (pending && now < due) {
-                timer.sleepUs(std::min<uint64_t>(due - now, 20000));
+            const uint64_t interval = 1000000 / fps;
+            auto refill = [&](uint64_t at) {
+                tokens = std::min(kMaxTokens, tokens + static_cast<double>(at - refilled) / interval);
+                refilled = at;
+            };
+            if (pending) {
+                // wait for the next slot, then take whatever is newest at that moment
+                refill(steadyUs());
+                if (tokens < kReadyTokens)
+                    timer.sleepUs(std::min<uint64_t>(
+                        static_cast<uint64_t>((kReadyTokens - tokens) * interval) + 50, 20000));
             }
             const CaptureResult r = capture->acquire(pending ? 0 : 4);
             if (r == CaptureResult::Lost) {
@@ -195,6 +252,7 @@ void HostPipeline::run() {
                 continue;
             }
             if (r == CaptureResult::NewImage) {
+                imageUs = steadyUs();
                 pending = true;
                 haveImage = true;
                 refine = kRefineFrames;
@@ -207,26 +265,32 @@ void HostPipeline::run() {
                 callbacks_.cursor(cursor, shape);
             }
             if (!haveImage) continue;
-            if (!encoder) rebuildEncoder();
+            if (!encoder) {
+                rebuildEncoder();
+                continue;  // the frame interval may have changed
+            }
 
             const uint64_t t = steadyUs();
-            const uint64_t interval = 1000000 / fps;
+            refill(t);
             // After motion stops, a few extra frames sharpen the picture; afterwards a
-            // slow heartbeat lets the viewer detect losses.
-            const bool idleRefresh = !pending && ((refine > 0 && t >= due) || t - lastEncode > 1000000);
-            if ((pending || idleRefresh || keyRequested_) && t >= due) {
+            // slow heartbeat lets the viewer detect losses. The extra frames wait until the
+            // source has clearly paused, so they never take the slot of a new image.
+            const bool idleRefresh =
+                !pending && ((refine > 0 && t - imageUs > interval * 3 / 2) || t - lastEncode > 1000000);
+            if ((pending || idleRefresh || keyRequested_) && tokens >= kReadyTokens) {
                 const size_t backlog = callbacks_.backlog ? callbacks_.backlog() : 0;
                 const size_t limit = std::max<size_t>(256 * 1024, static_cast<size_t>(bitrate) / 8 / 6);
                 if (backlog > limit) {
                     lossReported_ = true;  // network cannot keep up: skip this frame
-                    due = t + interval;
+                    tokens = 0;
                 } else {
                     if (!pending && refine > 0) --refine;
+                    const uint64_t stamp = pending ? imageUs : t;
                     auto& target = ring[ringNext++ % ring.size()];
                     converter->toNv12(capture->texture(), target.Get(), capture->rotation());
                     std::vector<EncodedFrame> frames;
                     const bool key = keyRequested_.exchange(false);
-                    const bool ok = encoder->encode(target.Get(), t, key, frames);
+                    const bool ok = encoder->encode(target.Get(), stamp, key, frames);
                     const double ms = (steadyUs() - t) / 1000.0;
                     encodeMs = encodeMs == 0 ? ms : encodeMs * 0.9 + ms * 0.1;
                     if (!ok) {
@@ -245,10 +309,8 @@ void HostPipeline::run() {
                     }
                     lastEncode = t;
                     pending = false;
-                    due = (due + interval > t) ? due + interval : t + interval;
+                    tokens -= 1;
                 }
-            } else if (!pending) {
-                if (refine > 0 && due > t) timer.sleepUs(std::min<uint64_t>(due - t, 2000));
             }
 
             // ---- bitrate adaptation ----
@@ -265,14 +327,26 @@ void HostPipeline::run() {
                 if (bitrate != before) encoder->setBitrate(bitrate);
                 if (s.quality == Quality::Auto) {
                     const double bpp = double(bitrate) / (double(width) * height * fps);
-                    lowSince = bpp < 0.022 ? (lowSince ? lowSince : ms) : 0;
-                    highSince = autoHeight && bpp > 0.07 ? (highSince ? highSince : ms) : 0;
-                    if (lowSince && ms - lowSince > 4000 && height > 720) {
-                        autoHeight = height > 1440 ? 1440 : height > 1080 ? 1080 : 720;
+                    // When bandwidth runs short, extra frames per second go first, then pixels.
+                    const bool fast = fps > 60;
+                    lowSince = bpp < (fast ? 0.035 : 0.022) ? (lowSince ? lowSince : ms) : 0;
+                    highSince = (autoHeight || shortOfBandwidth) && bpp > 0.07 ? (highSince ? highSince : ms) : 0;
+                    if (lowSince && ms - lowSince > 4000 && (fast || height > 720)) {
+                        if (fast) {
+                            fpsLimit = 60;
+                            shortOfBandwidth = true;
+                        } else {
+                            autoHeight = height > 1440 ? 1440 : height > 1080 ? 1080 : 720;
+                        }
                         lowSince = 0;
                         encoder.reset();
                     } else if (highSince && ms - highSince > 15000) {
-                        autoHeight = autoHeight >= 1440 ? 0 : autoHeight >= 1080 ? 1440 : 1080;
+                        if (autoHeight) {
+                            autoHeight = autoHeight >= 1440 ? 0 : autoHeight >= 1080 ? 1440 : 1080;
+                        } else {
+                            fpsLimit = 0;
+                            shortOfBandwidth = false;
+                        }
                         highSince = 0;
                         encoder.reset();
                     }
@@ -284,6 +358,12 @@ void HostPipeline::run() {
                           encodeMs, statFrames * 1000.0 / (ms - statStart)};
                 statStart = ms;
                 statFrames = 0;
+                slowSeconds = fps > 60 && encodeMs > 850.0 / fps ? slowSeconds + 1 : 0;
+                if (slowSeconds >= 3) {
+                    FD_WARN("encoding takes {:.1f} ms: limiting the stream to 60 frames per second", encodeMs);
+                    fpsLimit = 60;
+                    encoder.reset();
+                }
             }
         } catch (const std::exception& e) {
             FD_ERROR("video pipeline: {}", e.what());

@@ -10,6 +10,7 @@
 #include "core/image.h"
 #include "core/log.h"
 #include "input/injector.h"
+#include "input/remote_guard.h"
 #include "ui/app.h"
 #include "ui/strings.h"
 
@@ -82,10 +83,21 @@ void SessionWindow::refresh() {
     const int unread = session_->unreadChat();
     if (unread > seenUnread_ && GetForegroundWindow() != hwnd_) FlashWindow(hwnd_, TRUE);
     seenUnread_ = unread;
+    if (s.powerRefused > seenRefused_) {
+        toast_ = tr(L"Spegnimento, riavvio e sospensione restano al proprietario del computer",
+                    L"Shut down, restart and sleep stay with the owner of that computer");
+        toastUntil_ = steadyMs() + 3500;
+    }
+    seenRefused_ = s.powerRefused;
     invalidate();
 }
 
 void SessionWindow::onClose() {
+    if (remoteInteraction()) {
+        ui_.refuse();
+        invalidate();
+        return;
+    }
     const auto session = session_;
     releaseRemoteInput();
     App::get().viewerClosed(session);  // destroys this window after the handler returns
@@ -342,15 +354,18 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
             if (heights[i] == prefs.maxHeight) current = i;
         const int r = row(tr(L"Risoluzione massima", L"Maximum resolution"), "popup.height",
                           {tr(L"Nativa", L"Native"), L"4K", L"1440p", L"1080p", L"720p"}, current);
-        const int f = row(L"FPS", "popup.fps", {L"30", L"60"}, prefs.fps >= 60 ? 1 : 0);
+        const int rates[] = {30, 60, 120, 144};
+        int rate = 0;
+        while (rate < 3 && rates[rate] < prefs.fps) ++rate;
+        const int f = row(L"FPS", "popup.fps", {L"30", L"60", L"120", L"144"}, rate);
         int codec = prefs.hevc ? 1 : 0;
         if (s.hostSupportsHevc)
             codec = row(tr(L"Codec", L"Codec"), "popup.codec", {L"H.264", L"H.265"}, codec);
-        if (q != static_cast<int>(prefs.quality) || r != current || f != (prefs.fps >= 60 ? 1 : 0) ||
+        if (q != static_cast<int>(prefs.quality) || r != current || f != rate ||
             codec != (prefs.hevc ? 1 : 0)) {
             prefs.quality = static_cast<Quality>(q);
             prefs.maxHeight = heights[r];
-            prefs.fps = f ? 60 : 30;
+            prefs.fps = rates[f];
             prefs.hevc = codec == 1;
             session_->setPreferences(prefs);
         }
@@ -685,7 +700,10 @@ LRESULT CALLBACK SessionWindow::keyboardProc(int code, WPARAM w, LPARAM l) {
     if (code == HC_ACTION && gKeyboardTarget) {
         const auto& key = *reinterpret_cast<KBDLLHOOKSTRUCT*>(l);
         const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
-        if (key.dwExtraInfo != fd::input::kInjectedTag && gKeyboardTarget->onRemoteKey(key, down)) return 1;
+        const bool remoteOperator =
+            key.dwExtraInfo == fd::input::kInjectedTag ||
+            ((key.flags & LLKHF_INJECTED) && fd::input::remoteControlActive());
+        if (!remoteOperator && gKeyboardTarget->onRemoteKey(key, down)) return 1;
     }
     return CallNextHookEx(nullptr, code, w, l);
 }
@@ -765,9 +783,16 @@ LRESULT SessionWindow::handle(UINT m, WPARAM w, LPARAM l) {
             *framePending_ = false;
             renderFrame();
             return 0;
-        case kCursor:
-            invalidate();
+        case kCursor: {
+            // While controlling, the local pointer already moves by itself: only a new shape
+            // needs drawing. Redrawing for every position would take time away from input.
+            const video::CursorState cursor = session_->cursor();
+            if (!session_->canControl() || cursor.shapeSerial != seenShape_ || cursor.visible != seenVisible_)
+                invalidate();
+            seenShape_ = cursor.shapeSerial;
+            seenVisible_ = cursor.visible;
             return 0;
+        }
         case kFullscreenKey:
             setFullscreen(!fullscreen_);
             return 0;
@@ -795,17 +820,25 @@ LRESULT SessionWindow::handle(UINT m, WPARAM w, LPARAM l) {
                     return 0;
                 }
             }
-            if (!detached_ && forwardMouse(m, w, l)) {
+            if (!detached_ && !fd::input::currentMessageIsRemote() && forwardMouse(m, w, l)) {
                 if (m != WM_MOUSEWHEEL && m != WM_MOUSEHWHEEL) {
+                    // plain movements over the picture change nothing in this window
+                    const bool redraw = m != WM_MOUSEMOVE || overChrome(ui_.in.x, ui_.in.y) ||
+                                        !video_.contains(ui_.in.x, ui_.in.y);
                     ui_.in.x = GET_X_LPARAM(l) / dpiScale();
                     ui_.in.y = GET_Y_LPARAM(l) / dpiScale();
-                    invalidate();
+                    if (redraw) invalidate();
                 }
                 return m == WM_XBUTTONDOWN || m == WM_XBUTTONUP || m == WM_XBUTTONDBLCLK;
             }
             break;
         }
         case WM_DROPFILES: {
+            // sending files from here to a third computer is up to the person at this one
+            if (fd::input::latestActionInjected()) {
+                DragFinish(reinterpret_cast<HDROP>(w));
+                return 0;
+            }
             const auto dropped = FilesPanel::droppedFiles(reinterpret_cast<HDROP>(w));
             const auto s = session_->snapshot();
             auto manager = session_->transfers();

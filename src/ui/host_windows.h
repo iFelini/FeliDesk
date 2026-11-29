@@ -14,7 +14,9 @@ public:
 
 protected:
     void draw(Ui& ui) override;
-    void onClose() override { session_->reject(); }
+    void onClose() override {
+        if (!remoteInteraction()) session_->reject();
+    }
 
 private:
     std::shared_ptr<HostSession> session_;

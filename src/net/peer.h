@@ -16,8 +16,8 @@
 
 namespace fd::net {
 
-enum class Chan { Control = 0, Video = 1, Audio = 2, Input = 3, File = 4 };
-inline constexpr int kChannelCount = 5;
+enum class Chan { Control = 0, Video = 1, Audio = 2, Input = 3, File = 4, Motion = 5 };
+inline constexpr int kChannelCount = 6;
 
 struct PeerOptions {
     bool offerer = false;

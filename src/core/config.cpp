@@ -6,6 +6,7 @@
 
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "session/protocol.h"
 
 namespace fd {
 
@@ -118,7 +119,7 @@ void Config::load() {
     read(s, "startWithWindows", c.startWithWindows);
     read(s, "minimizeToTray", c.minimizeToTray);
     c.serverPort = std::clamp(c.serverPort, 1, 65535);
-    c.fps = c.fps <= 30 ? 30 : 60;
+    c.fps = normalizedFps(c.fps);
 
     for (const Json& d : root.value("devices", Json::array())) {
         DeviceEntry e;

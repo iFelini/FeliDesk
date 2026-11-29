@@ -154,6 +154,10 @@ void MainWindow::refresh() {
 }
 
 void MainWindow::onClose() {
+    if (remoteInteraction() && !App::get().engine().config().settings().minimizeToTray) {
+        ui_.refuse();  // closing would quit the program
+        return;
+    }
     if (App::get().engine().config().settings().minimizeToTray) {
         hide();
         if (!trayHintShown_) {
@@ -223,7 +227,12 @@ void MainWindow::titleBar(Ui& ui, const Rect& bar) {
         const bool selected = static_cast<int>(page_) == i;
         if (ui.clicked("nav" + std::to_string(i), r) && !selected) {
             const Page p = static_cast<Page>(i);
-            ui.defer([this, p] { showPage(p); });
+            const bool remote = ui.in.remote;
+            ui.defer([this, p, remote] {
+                // the network page shows the server key: it never opens on a remote click
+                if (remote && p == Page::Settings && section_ == 2) section_ = 0;
+                showPage(p);
+            });
         }
         if (selected)
             c.fill(r, Color(kWhite, 0.96f), 19);
@@ -1199,9 +1208,12 @@ float MainWindow::videoPage(Ui& ui, Rect area) {
     const int h = row(tr(L"Risoluzione massima", L"Maximum resolution"), "video.height",
                       {tr(L"Nativa", L"Native"), L"4K", L"1440p", L"1080p", L"720p"}, current);
     if (h != current) config.update([&](Settings& v) { v.maxHeight = heights[h]; });
-    const int fps = row(tr(L"Fotogrammi al secondo", L"Frames per second"), "video.fps", {L"30", L"60"},
-                        s.fps >= 60 ? 1 : 0);
-    if (fps != (s.fps >= 60 ? 1 : 0)) config.update([&](Settings& v) { v.fps = fps ? 60 : 30; });
+    const int rates[] = {30, 60, 120, 144};
+    int rate = 0;
+    while (rate < 3 && rates[rate] < s.fps) ++rate;
+    const int fps = row(tr(L"Fotogrammi al secondo", L"Frames per second"), "video.fps",
+                        {L"30", L"60", L"120", L"144"}, rate);
+    if (fps != rate) config.update([&](Settings& v) { v.fps = rates[fps]; });
     if (ui.toggleRow("video.hevc", area, tr(L"Preferisci H.265 (HEVC)", L"Prefer H.265 (HEVC)"),
                      hevcDecoder_ ? tr(L"Usato solo se anche il computer remoto ha un codificatore HEVC.",
                                        L"Used only if the remote computer has a HEVC encoder too.")

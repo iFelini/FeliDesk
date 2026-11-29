@@ -90,7 +90,15 @@ target_link_libraries(FeliDeskServer PRIVATE fd_core)
 
 add_executable(felidesk_tests tests/test_main.cpp)
 fd_target(felidesk_tests)
-target_link_libraries(felidesk_tests PRIVATE fd_core)
+target_link_libraries(felidesk_tests PRIVATE fd_ui)
+# the interface code needs version 6 of the common controls, like the application manifest
+target_link_options(felidesk_tests PRIVATE
+  "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
+
+# latency and frame rate benchmark (shows a probe window while it runs)
+add_executable(felidesk_bench tests/bench.cpp)
+fd_target(felidesk_bench)
+target_link_libraries(felidesk_bench PRIVATE fd_core)
 
 configure_file(${CMAKE_SOURCE_DIR}/installer/setup.rc.in ${CMAKE_BINARY_DIR}/generated/setup.rc @ONLY)
 add_executable(FeliDeskSetup WIN32 installer/setup.cpp ${CMAKE_BINARY_DIR}/generated/setup.rc)

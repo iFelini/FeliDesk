@@ -25,8 +25,10 @@ struct Input {
     float wheel = 0;
     std::vector<KeyEvent> keys;
     std::wstring chars;
+    // Some of this frame's input came from the remote operator (see remote_policy.h).
+    bool remote = false;
     void endFrame() {
-        pressed = released = doubleClick = false;
+        pressed = released = doubleClick = remote = false;
         wheel = 0;
         keys.clear();
         chars.clear();
@@ -98,6 +100,8 @@ public:
     void defer(std::function<void()> action) { actions_.push_back(std::move(action)); }
     std::vector<std::function<void()>> takeActions() { return std::exchange(actions_, {}); }
     void animate() { animating_ = true; }
+    // Tells that an action is reserved to the person at this computer.
+    void refuse();
     bool animating() const { return animating_; }
 
 private:
@@ -122,6 +126,7 @@ private:
     std::map<std::string, Edit> edits_;
     std::map<std::string, float> scrolls_, contentHeights_;
     std::vector<std::pair<std::string, Rect>> scrollStack_;
+    uint64_t refusedUntil_ = 0;
     std::wstring tipText_;
     Rect tipAnchor_{};
     std::vector<std::function<void()>> actions_;

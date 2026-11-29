@@ -36,6 +36,7 @@ HostSnapshot HostSession::snapshot() const {
     s.approvalDeadlineMs = state_ == HostState::AwaitingApproval ? stateSince_ + kApprovalSeconds * 1000 : 0;
     s.interrupted = state_ == HostState::Active && (!p || !p->isOpen());
     if (video_) s.video = video_->stats();
+    s.powerRefused = powerRefused_;
     return s;
 }
 
@@ -97,8 +98,8 @@ void HostSession::start(const Json& offer) {
             }
         } else if (auto bin = std::get_if<rtc::binary>(&data)) {
             auto bytes = reinterpret_cast<const uint8_t*>(bin->data());
-            if (channel == net::Chan::Input) {
-                s->onInput(bytes, bin->size());
+            if (channel == net::Chan::Input || channel == net::Chan::Motion) {
+                s->onInput(bytes, bin->size(), channel == net::Chan::Motion);
             } else if (channel == net::Chan::File) {
                 // the manager exists only after the owner accepted the session
                 if (auto files = s->transfers()) files->handleMessage(bytes, bin->size());
@@ -316,6 +317,7 @@ void HostSession::accept(const Permissions& permissions) {
         permissions_ = permissions;
         activeSince_ = steadyMs();
     }
+    protectComputer(permissions.control);
     inputAllowed_ = permissions.control;
     filesAllowed_ = permissions.files;
     clipboardAllowed_ = permissions.clipboard;
@@ -331,7 +333,8 @@ void HostSession::accept(const Permissions& permissions) {
           {"perms", permissions.toJson()},
           {"token", base64Encode(grant.token)},
           {"name", services_.config().settings().deviceName},
-          {"hevc", hevc}});
+          {"hevc", hevc},
+          {"motion", true}});
     setState(HostState::Active);
     applyPermissions();
     FD_INFO("remote session started with {}", peerId_);
@@ -341,7 +344,7 @@ void HostSession::applyStreamSettings(const Json& s) {
     stream_.quality = static_cast<Quality>(std::clamp(s.value("quality", 0), 0, 3));
     const int h = s.value("maxHeight", 0);
     stream_.maxHeight = h <= 0 ? 0 : std::clamp(h, 360, 4320);
-    stream_.fps = s.value("fps", 60) <= 30 ? 30 : 60;
+    stream_.fps = normalizedFps(s.value("fps", 60));
     stream_.codec = s.value("codec", 0) == 1 ? Codec::Hevc : Codec::H264;
     stream_.monitor = std::clamp(s.value("monitor", stream_.monitor), 0, 63);
     wantAudio_ = s.value("audio", wantAudio_);
@@ -413,8 +416,38 @@ void HostSession::releaseInput() {
     injector_.releaseAll();
 }
 
+// Starts or stops what keeps power commands and security settings with the owner.
+void HostSession::protectComputer(bool controlled) {
+    std::unique_ptr<input::RemoteControlScope> oldScope;
+    std::unique_ptr<input::PowerGuard> oldGuard;
+    {
+        std::lock_guard lock(inputGate_);
+        if (controlled && !power_) {
+            control_ = std::make_unique<input::RemoteControlScope>();
+            power_ = std::make_unique<input::PowerGuard>([this] { powerRefused(); });
+        } else if (!controlled) {
+            oldGuard = std::move(power_);
+            oldScope = std::move(control_);
+        }
+    }
+    // their threads end here, outside the lock that input delivery takes
+}
+
+// Called from the input and guard threads.
+void HostSession::powerRefused() {
+    ++powerRefused_;
+    std::weak_ptr<SessionBase> weak = weak_from_this();  // safe even while closing
+    services_.executor().post([weak] {
+        auto s = std::static_pointer_cast<HostSession>(weak.lock());
+        if (!s || s->state_ != HostState::Active) return;
+        s->send({{"t", "blocked"}, {"what", "power"}});
+        s->services_.changed();
+    });
+}
+
 void HostSession::applyPermissions() {
     const Permissions p = permissions_;
+    protectComputer(p.control);  // before any input is let through
     inputAllowed_ = p.control;
     filesAllowed_ = p.files;
     clipboardAllowed_ = p.clipboard;
@@ -451,7 +484,7 @@ void HostSession::setPermissions(const Permissions& permissions) {
     });
 }
 
-void HostSession::onInput(const uint8_t* data, size_t size) {
+void HostSession::onInput(const uint8_t* data, size_t size, bool motion) {
     if (size != sizeof(InputEvent)) return;
     std::lock_guard gate(inputGate_);
     if (!inputAllowed_) return;
@@ -464,6 +497,21 @@ void HostSession::onInput(const uint8_t* data, size_t size) {
     InputEvent e;
     memcpy(&e, data, sizeof e);
     if (++inputCount_ > 2000 && e.type == static_cast<uint8_t>(InputType::MouseMove)) return;
+    if (motion) {
+        // only pointer movements, newest wins, and never in the middle of a drag
+        if (e.type != static_cast<uint8_t>(InputType::MouseMove) || injector_.buttonsHeld()) return;
+        const uint16_t sequence = static_cast<uint16_t>(e.data);
+        if (motionSeen_ && static_cast<int16_t>(sequence - motionSequence_) <= 0) return;
+        motionSeen_ = true;
+        motionSequence_ = sequence;
+    }
+    const auto type = static_cast<InputType>(e.type);
+    if (type == InputType::MouseButton && (e.flags & kInputHasPosition)) {
+        // go there first: whether the click is allowed depends on what is under the pointer
+        injector_.moveTo(e.x, e.y);
+        e.flags &= ~kInputHasPosition;
+    }
+    if (power_ && !power_->allows(e)) return;
     injector_.apply(e);
 }
 
@@ -498,6 +546,7 @@ void HostSession::end(const std::string& reason, bool revoke) {
     }
     stopVideo();
     releaseInput();
+    protectComputer(false);
     stopServices();
     if (auto p = peer()) {
         std::weak_ptr<net::Peer> wp = p;

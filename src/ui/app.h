@@ -40,6 +40,9 @@ public:
     // Runs a function on the UI thread (callable from any thread).
     void post(std::function<void()> action);
     void notify(const std::wstring& title, const std::wstring& text);
+    // Answers WM_QUERYENDSESSION: a shutdown or restart asked for by the remote operator is
+    // vetoed; the owner's own, signing out and installers are let through.
+    bool mayEndSession(HWND window, LPARAM reason);
 
     static void copyText(const std::wstring& text);
     static void openPath(const fs::path& path);
@@ -69,6 +72,8 @@ private:
     bool trayAdded_ = false;
     int trayIconSize_ = 0;
     bool toasts_ = false;  // installed edition: notifications are Windows toasts
+    unsigned seenRefused_ = 0;     // power commands refused in the current incoming session
+    uint64_t refusedNoticeAt_ = 0;
     bool quitting_ = false;
 };
 

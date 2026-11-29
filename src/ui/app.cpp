@@ -1,5 +1,7 @@
 #include "ui/app.h"
 
+#include "input/remote_guard.h"
+
 #include <objbase.h>
 #include <shellapi.h>
 
@@ -108,6 +110,8 @@ int App::run(const AppOptions& options) {
     if (!RegisterHotKey(hidden_, kPanicHotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F12))
         FD_WARN("panic hotkey Ctrl+Alt+F12 is already taken by another program");
     SetTimer(hidden_, kClockTimer, 500, nullptr);
+    // be asked before most programs when Windows wants to end the session
+    SetProcessShutdownParameters(0x3FF, 0);
 
     main_ = std::make_unique<MainWindow>();
     main_->open();
@@ -119,8 +123,6 @@ int App::run(const AppOptions& options) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        // Remote operators must not be able to click or type inside FeliDesk's own windows.
-        if (Window::isRemoteInput(msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
         closing_.clear();
@@ -198,15 +200,29 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
             refreshTrayIcon();
             break;
         case WM_QUERYENDSESSION:
-            return TRUE;
+            return mayEndSession(hidden_, l);
         case WM_ENDSESSION:
-            if (w) engine_->shutdown();
+            if (w)
+                engine_->shutdown();
+            else
+                ShutdownBlockReasonDestroy(hidden_);
             return 0;
         case WM_CLOSE:
             quit();  // used by the installer to close a running copy
             return 0;
     }
     return DefWindowProcW(hidden_, m, w, l);
+}
+
+bool App::mayEndSession(HWND window, LPARAM reason) {
+    if ((reason & (ENDSESSION_LOGOFF | ENDSESSION_CLOSEAPP)) || !input::latestActionInjected()) return true;
+    ShutdownBlockReasonCreate(window, tr(L"Spegnimento richiesto dal computer remoto: annulla.",
+                                         L"Shutdown requested by the remote computer: cancel."));
+    AbortSystemShutdownW(nullptr);
+    FD_WARN("a shutdown request made during remote control was refused");
+    notify(L"FeliDesk", tr(L"FeliDesk ha rifiutato uno spegnimento richiesto da remoto.",
+                           L"FeliDesk refused a shutdown requested from remote."));
+    return false;
 }
 
 void App::post(std::function<void()> action) {
@@ -238,10 +254,18 @@ void App::sync() {
     if (host && state == HostState::Active) {
         if (!indicator_ || indicator_->session() != host) {
             if (indicator_) closing_.push_back(std::move(indicator_));
+            seenRefused_ = 0;
             indicator_ = std::make_unique<IndicatorWindow>(host);
             indicator_->open();
         }
         indicator_->refresh();
+        const unsigned refused = host->snapshot().powerRefused;
+        if (refused > seenRefused_ && steadyMs() - refusedNoticeAt_ > 30000) {
+            refusedNoticeAt_ = steadyMs();
+            notify(L"FeliDesk", tr(L"Bloccato un comando di spegnimento, riavvio o sospensione dal computer remoto.",
+                                   L"A shut down, restart or sleep command from the remote computer was blocked."));
+        }
+        seenRefused_ = refused;
     } else if (indicator_) {
         closing_.push_back(std::move(indicator_));
         closing_.back()->hide();
@@ -372,7 +396,14 @@ void App::trayMenu() {
     DestroyMenu(menu);
     if (choice == 1) showMain();
     if (choice == 2) engine_->disconnectIncoming();
-    if (choice == 3) quit();
+    if (choice == 3) {
+        // quitting would also stop the server and the protection of this computer
+        if (input::latestActionInjected())
+            notify(L"FeliDesk", tr(L"Solo chi è davanti a questo computer può chiudere FeliDesk.",
+                                   L"Only the person at this computer can quit FeliDesk."));
+        else
+            quit();
+    }
 }
 
 void App::quit() {

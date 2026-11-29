@@ -19,10 +19,19 @@ public:
     void setMonitor(const RECT& desktopRect);
     void apply(const InputEvent& event);
     void releaseAll();
+    // Moves the pointer to the position carried by an event, without pressing anything.
+    void moveTo(uint16_t x, uint16_t y) {
+        std::lock_guard lock(mutex_);
+        move(x, y);
+    }
+    bool buttonsHeld() const {
+        std::lock_guard lock(mutex_);
+        return buttons_ != 0;
+    }
 
 private:
     void move(uint16_t x, uint16_t y);
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     RECT rect_{0, 0, 1, 1};
     std::set<uint32_t> keys_;  // scan | extended << 16 | vk << 17
     unsigned buttons_ = 0;

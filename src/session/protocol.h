@@ -31,10 +31,14 @@ struct AudioPacketHeader {
 
 enum class InputType : uint8_t { MouseMove = 1, MouseButton = 2, Wheel = 3, Key = 4, ReleaseAll = 5 };
 
+// Pointer movements with no button held may travel on the separate "motion" channel,
+// unordered and never retransmitted, so that a lost packet cannot delay the input that
+// follows it. `data` then carries a sequence number and late arrivals are discarded. A host
+// announces that it listens on that channel with "motion": true in its "accepted" message.
 struct InputEvent {
     uint8_t type;   // InputType
     uint8_t flags;  // kInput*
-    int16_t data;   // wheel delta or mouse button (0 left, 1 right, 2 middle, 3 X1, 4 X2)
+    int16_t data;   // wheel delta, mouse button (0 left, 1 right, 2 middle, 3 X1, 4 X2) or sequence
     uint16_t x;     // 0..65535 across the captured monitor
     uint16_t y;
     uint16_t scan;  // keyboard scan code
@@ -47,6 +51,10 @@ inline constexpr uint8_t kInputDown = 1;
 inline constexpr uint8_t kInputExtended = 2;
 inline constexpr uint8_t kInputHorizontal = 4;
 inline constexpr uint8_t kInputHasPosition = 8;
+
+// The frame rates a stream can use. Anything above 60 also depends on the host's monitor,
+// encoder and bandwidth (see HostPipeline).
+inline constexpr int normalizedFps(int fps) { return fps <= 30 ? 30 : fps <= 60 ? 60 : fps <= 120 ? 120 : 144; }
 
 inline constexpr size_t kVideoChunkPayload = 60 * 1024;
 inline constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;

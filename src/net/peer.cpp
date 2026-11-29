@@ -97,7 +97,9 @@ void Peer::init(const PeerOptions& o, Callbacks callbacks) {
     });
 
     for (int i = 0; i < kChannelCount; ++i) {
-        static const char* names[] = {"control", "video", "audio", "input", "file"};
+        // Channels are negotiated by number: an older peer simply has no "motion" channel,
+        // and nothing is sent on it unless the other side says it listens.
+        static const char* names[] = {"control", "video", "audio", "input", "file", "motion"};
         rtc::DataChannelInit init;
         init.negotiated = true;
         init.id = static_cast<uint16_t>(i);
@@ -105,7 +107,7 @@ void Peer::init(const PeerOptions& o, Callbacks callbacks) {
         if (kind == Chan::Video) {
             init.reliability.unordered = true;
             init.reliability.maxPacketLifeTime = 400ms;
-        } else if (kind == Chan::Audio) {
+        } else if (kind == Chan::Audio || kind == Chan::Motion) {
             init.reliability.unordered = true;
             init.reliability.maxRetransmits = 0u;
         }

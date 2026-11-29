@@ -199,12 +199,15 @@ void VideoReceiver::run() {
         bool have = false, wantKey = false;
         {
             std::unique_lock lock(mutex_);
-            cv_.wait_for(lock, std::chrono::milliseconds(20));
+            // Sleep only if there is nothing to do: a frame completed while the previous one
+            // was being decoded has already signalled, and must not wait for the timeout.
+            have = !restart_ && takeNext(frame);
+            if (!have) cv_.wait_for(lock, std::chrono::milliseconds(20));
             if (restart_) {
                 restart_ = false;
                 decoder.reset();
             }
-            have = takeNext(frame);
+            if (!have) have = takeNext(frame);
             const uint64_t now = steadyMs();
             if (needKey_ && !have && now - lastKeyRequest_ > kKeyRequestIntervalMs) {
                 lastKeyRequest_ = now;

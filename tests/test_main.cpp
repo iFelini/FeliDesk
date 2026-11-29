@@ -4,6 +4,7 @@
 //   felidesk_tests                 run everything that does not touch mouse or keyboard
 //   felidesk_tests --input         additionally inject input into a window owned by the test
 //   felidesk_tests --perf N        measure a 1080p session for N seconds
+//   felidesk_tests --shell         check the power protection on the real Start menu
 //   felidesk_tests --filter NAME   run only tests whose name contains NAME
 #include <winsock2.h>
 #include <windows.h>
@@ -13,12 +14,15 @@
 #include <mmsystem.h>
 #include <objbase.h>
 #include <psapi.h>
+#include <uiautomation.h>
 
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,10 +32,14 @@
 #include "core/log.h"
 #include "input/clipboard.h"
 #include "input/injector.h"
+#include "input/power_guard.h"
+#include "input/remote_guard.h"
 #include "session/engine.h"
 #include "video/convert.h"
 #include "video/encoder.h"
 #include "video/host_pipeline.h"
+#include "ui/remote_policy.h"
+#include "ui/window.h"
 
 using namespace fd;
 
@@ -40,6 +48,7 @@ namespace {
 int gChecks = 0, gFailures = 0;
 bool gInput = false;
 bool gStun = false;
+bool gShell = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -1201,6 +1210,492 @@ void testInputLive() {
     session->disconnect();
 }
 
+// ---------------------------------------------------------------- remote operator limits
+
+InputEvent keyEvent(uint16_t vk, bool down, uint16_t scan = 0, bool extended = false) {
+    InputEvent e{};
+    e.type = static_cast<uint8_t>(InputType::Key);
+    e.vk = vk;
+    e.scan = scan;
+    e.flags = static_cast<uint8_t>((down ? kInputDown : 0) | (extended ? kInputExtended : 0));
+    return e;
+}
+
+void testRemotePolicy() {
+    for (const char* id : {"win.min", "win.close", "nav0", "nav2#0", "settings.menu1", "settings.menu3",
+                           "video.fps#2", "video.audio", "chat.input", "chat.send", "ind.stop", "ind.perms",
+                           "files.send", "files.tab#1", "transfer.7.x", "transfer.7.open", "dev.123.star",
+                           "home.dev.123.star", "general.language#1", "home.copyid"})
+        CHECK(ui::remoteMayUse(id));
+    for (const char* id :
+         {"settings.menu2", "home.status", "home.invite", "home.newcode", "home.connect", "home.remote",
+          "home.secret", "home.dev.123", "home.dev.123.go", "dev.123.go", "dev.123.delete", "dev.123.confirm",
+          "trust.AAAA", "sec.incoming", "sec.skip", "sec.lock", "sec.unattended", "sec.pw1", "sec.pw.set",
+          "sec.default.control", "sec.unattended.p.files", "net.invite", "net.apply", "net.copy0", "net.newkey",
+          "net.mode#1", "setup.host", "setup.use", "general.autostart", "general.tray", "general.folder",
+          "general.name", "about.logs", "req.accept", "req.reject", "req.control", "req.trust", "ind.p.control",
+          "ind.p.files", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
+          "browse.download", "something.new"})
+        CHECK(!ui::remoteMayUse(id));
+}
+
+void testPowerPolicy() {
+    CHECK(input::isPowerKey(keyEvent(VK_SLEEP, true)));
+    CHECK(input::isPowerKey(keyEvent(0, true, 0x5F, true)));
+    CHECK(input::isPowerKey(keyEvent(0, true, 0x5E, true)));
+    CHECK(!input::isPowerKey(keyEvent('S', true, 0x1F)));
+    CHECK(!input::isPowerKey(keyEvent(0, true, 0x5F, false)));
+    using input::UiTarget;
+    const auto start = L"StartMenuExperienceHost.exe";
+    CHECK(input::isPowerControl({start, L"Accensione", L""}));
+    CHECK(input::isPowerControl({start, L"Power", L"PowerButton"}));
+    CHECK(input::isPowerControl({L"explorer.exe", L"Arresta il sistema", L""}));
+    CHECK(input::isPowerControl({L"explorer.exe", L"S&ospendi", L""}));
+    CHECK(input::isPowerControl({L"SystemSettings.exe", L"Riavvia ora", L""}));
+    CHECK(input::isPowerControl({L"ShellExperienceHost.exe", L" Restart ", L""}));
+    CHECK(!input::isPowerControl({start, L"Impostazioni", L""}));
+    CHECK(!input::isPowerControl({L"explorer.exe", L"Esplora file", L""}));
+    CHECK(!input::isPowerControl({L"explorer.exe", L"Riavvio del progetto.docx", L""}));
+    CHECK(!input::isPowerControl({L"player.exe", L"Sleep", L""}));
+    CHECK(input::isShutdownDialogTitle(L"Arresta il sistema"));
+    CHECK(input::isShutdownDialogTitle(L"Shut Down Windows"));
+    CHECK(!input::isShutdownDialogTitle(L"Esegui"));
+    for (const wchar_t* command :
+         {L"shutdown /s /t 0", L"C:\\Windows\\System32\\SHUTDOWN.EXE -r -f", L"powershell Stop-Computer -Force",
+          L"Restart-Computer", L"rundll32.exe powrprof.dll,SetSuspendState 0,1,0",
+          L"(gwmi win32_operatingsystem).Win32Shutdown(8)", L"slidetoshutdown", L"psshutdown -d"})
+        CHECK(input::isPowerCommand(command));
+    for (const wchar_t* command : {L"notepad", L"cmd", L"ms-settings:display", L"C:\\Users\\me\\Documents"})
+        CHECK(!input::isPowerCommand(command));
+    CHECK(normalizedFps(0) == 30 && normalizedFps(60) == 60 && normalizedFps(75) == 120 &&
+          normalizedFps(1000) == 144);
+
+    // the input filter, judging events without injecting anything
+    std::atomic<int> refused{0};
+    input::PowerGuard guard([&] { ++refused; });
+    CHECK(!guard.allows(keyEvent(VK_SLEEP, true)));
+    CHECK(!guard.allows(keyEvent(VK_SLEEP, false)));  // the release of a refused key too
+    CHECK(guard.allows(keyEvent('A', true)));
+    CHECK(guard.allows(keyEvent('A', false)));
+    CHECK(guard.allows(keyEvent(VK_LWIN, true)));
+    CHECK(!guard.allows(keyEvent('X', true)));
+    CHECK(!guard.allows(keyEvent('X', false)));
+    CHECK(guard.allows(keyEvent(VK_LWIN, false)));
+    CHECK(guard.allows(keyEvent('X', true)));  // a plain X afterwards
+    CHECK(guard.allows(keyEvent('X', false)));
+    CHECK(refused == 2);
+}
+
+// A child process without a window, for the privilege tests.
+struct Child {
+    PROCESS_INFORMATION info{};
+    explicit Child(std::wstring command) {
+        STARTUPINFOW startup{sizeof startup};
+        CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                       &startup, &info);
+    }
+    ~Child() {
+        if (!info.hProcess) return;
+        if (WaitForSingleObject(info.hProcess, 0) != WAIT_OBJECT_0) TerminateProcess(info.hProcess, 1);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+    }
+    DWORD exitCode(DWORD wait) const {
+        if (WaitForSingleObject(info.hProcess, wait) != WAIT_OBJECT_0) return STILL_ACTIVE;
+        DWORD code = 0;
+        GetExitCodeProcess(info.hProcess, &code);
+        return code;
+    }
+};
+
+void testPrivilegeGuard() {
+    const std::wstring wait = L"cmd.exe /d /c ping -n 30 127.0.0.1 >nul";
+    // "shutdown /a" needs the same privilege as shutting down, and cannot turn anything off
+    const std::wstring probe = L"cmd.exe /d /c ping -n 3 127.0.0.1 >nul & shutdown /a >nul 2>&1";
+    Child earlier(wait);
+    REQUIRE(earlier.info.hProcess != nullptr);
+    bool known = false;
+    CHECK(input::holdsShutdownPrivilege(earlier.info.dwProcessId, &known) && known);
+
+    static std::mutex mutex;
+    static std::set<DWORD> mine;
+    mine = {earlier.info.dwProcessId};
+    input::PowerGuard::configure({[](DWORD id) {
+                                      std::lock_guard lock(mutex);
+                                      return mine.contains(id);
+                                  },
+                                  false});
+    {
+        input::PowerGuard guard([] {});
+        // a shell that was already open
+        CHECK(waitFor([&] { return !input::holdsShutdownPrivilege(earlier.info.dwProcessId); }, 3000));
+        // a program started during the session, and what it starts in turn
+        std::unique_ptr<Child> later;
+        {
+            std::lock_guard lock(mutex);
+            later = std::make_unique<Child>(probe);
+            mine.insert(later->info.dwProcessId);
+        }
+        CHECK(waitFor([&] { return !input::holdsShutdownPrivilege(later->info.dwProcessId); }, 1500));
+        const DWORD code = later->exitCode(15000);
+        std::printf("    shutdown command inside a restricted shell: exit code %lu (5 = access denied)\n", code);
+        CHECK(code == ERROR_ACCESS_DENIED);
+    }
+    input::PowerGuard::configure({[](DWORD) { return false; }, false});
+    CHECK(!input::holdsShutdownPrivilege(earlier.info.dwProcessId));  // removal is for good
+    Child after(wait);
+    CHECK(input::holdsShutdownPrivilege(after.info.dwProcessId));  // new programs are unaffected
+    CHECK(input::holdsShutdownPrivilege(GetCurrentProcessId()));
+}
+
+// A window with one control the remote operator may use and one reserved to the owner.
+class PolicyWindow : public ui::Window {
+public:
+    int allowed = 0, reserved = 0;
+    std::wstring text;
+
+protected:
+    void draw(ui::Ui& u) override {
+        if (u.button("video.test", {20, 20, 160, 40}, L"A", ui::ButtonKind::Primary)) ++allowed;
+        if (u.button("sec.test", {20, 80, 160, 40}, L"R", ui::ButtonKind::Primary)) ++reserved;
+        u.textInput("sec.field", {20, 140, 160, 40}, text, {});
+    }
+};
+
+void testRemoteWindow() {
+    if (!gInput) {
+        std::printf("    skipped (run with --input; it moves the mouse and clicks its own window)\n");
+        return;
+    }
+    ui::GfxCore::get();
+    PolicyWindow window;
+    ui::WindowOptions options;
+    options.title = L"FeliDesk policy test";
+    options.width = 260;
+    options.height = 220;
+    options.topmost = true;
+    REQUIRE(window.create(options));
+    window.show();
+    auto pump = [](unsigned ms) {
+        const uint64_t end = steadyMs() + ms;
+        do {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            Sleep(5);
+        } while (steadyMs() < end);
+    };
+    pump(500);
+    POINT saved;
+    GetCursorPos(&saved);
+    const float scale = GetDpiForWindow(window.hwnd()) / 96.0f;
+    auto screen = [&](int x, int y) {
+        POINT p{static_cast<LONG>(x * scale), static_cast<LONG>(y * scale)};
+        ClientToScreen(window.hwnd(), &p);
+        return p;
+    };
+    // a real SendInput click, tagged like FeliDesk's remote input or not
+    auto click = [&](int x, int y, ULONG_PTR tag) {
+        const POINT p = screen(x, y);
+        SetCursorPos(p.x, p.y);
+        pump(80);
+        INPUT in[2]{};
+        for (int i = 0; i < 2; ++i) {
+            in[i].type = INPUT_MOUSE;
+            in[i].mi.dwFlags = i ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN;
+            in[i].mi.dwExtraInfo = tag;
+        }
+        SendInput(2, in, sizeof(INPUT));
+        pump(150);
+    };
+    // without a remote session: other programs' input behaves as before, FeliDesk's is limited
+    click(100, 40, input::kInjectedTag);
+    click(100, 100, input::kInjectedTag);
+    const bool reachable = window.allowed == 1;
+    if (!reachable) {
+        std::printf("    skipped: the test window could not receive the clicks\n");
+    } else {
+        CHECK(window.reserved == 0);
+        click(100, 100, 0);
+        CHECK(window.reserved == 1);
+        {
+            input::RemoteControlScope remote;
+            pump(100);
+            click(100, 40, input::kInjectedTag);
+            CHECK(window.allowed == 2);
+            click(100, 100, input::kInjectedTag);
+            click(100, 100, 0);  // injected by any other program during the session
+            // messages posted straight to the window, bypassing the input system
+            const LPARAM at = MAKELPARAM(static_cast<int>(100 * scale), static_cast<int>(100 * scale));
+            PostMessageW(window.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, at);
+            PostMessageW(window.hwnd(), WM_LBUTTONUP, 0, at);
+            pump(200);
+            CHECK(window.reserved == 1);
+            // typing into a reserved field
+            click(100, 160, input::kInjectedTag);
+            INPUT key[2]{};
+            for (int i = 0; i < 2; ++i) {
+                key[i].type = INPUT_KEYBOARD;
+                key[i].ki.wVk = 'F';
+                key[i].ki.dwFlags = i ? KEYEVENTF_KEYUP : 0;
+                key[i].ki.dwExtraInfo = input::kInjectedTag;
+            }
+            if (GetForegroundWindow() == window.hwnd()) {
+                SendInput(2, key, sizeof(INPUT));
+                pump(250);
+                CHECK(window.text.empty());
+                CHECK(input::latestActionInjected());
+            }
+        }
+        CHECK(!input::latestActionInjected());
+        click(100, 100, 0);
+        CHECK(window.reserved == 2);
+    }
+    SetCursorPos(saved.x, saved.y);
+    window.destroy();
+}
+
+void testRemotePowerSession() {
+    if (!gInput) {
+        std::printf("    skipped (run with --input; it sends harmless key combinations)\n");
+        return;
+    }
+    auto pair = Pair::create(L"power");
+    REQUIRE(pair->online());
+    pair->host->config().update([](Settings& s) { s.codeSkipsApproval = true; });
+    CHECK(!input::remoteControlActive());
+    auto session = pair->connect(AuthMethod::Code, pair->host->temporaryCode());
+    REQUIRE(session != nullptr);
+    REQUIRE(waitState(session, ViewerState::Active));
+    REQUIRE(waitFor([&] { return session->canControl(); }, 5000));
+    CHECK(input::remoteControlActive());
+    // Win+X (the power menu), with Ctrl held so that releasing Win alone opens nothing
+    for (const auto& [vk, down] : {std::pair{VK_LWIN, true}, {VK_LCONTROL, true}, {'X', true}, {'X', false},
+                                   {VK_LCONTROL, false}, {VK_LWIN, false}}) {
+        InputEvent e = keyEvent(static_cast<uint16_t>(vk), down,
+                                static_cast<uint16_t>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)), vk == VK_LWIN);
+        session->sendInput(e);
+    }
+    CHECK(waitFor([&] { return session->snapshot().powerRefused >= 1; }, 5000));
+    CHECK(pair->host->hostSession()->snapshot().powerRefused >= 1);
+    // revoking control ends the restrictions, disconnecting as well
+    pair->host->hostSession()->setPermissions({true, false, false, false, false});
+    CHECK(waitFor([] { return !input::remoteControlActive(); }, 5000));
+    pair->host->hostSession()->setPermissions({true, true, false, false, false});
+    CHECK(waitFor([] { return input::remoteControlActive(); }, 5000));
+    session->disconnect();
+    CHECK(waitNoHost(*pair->host));
+    CHECK(waitFor([] { return !input::remoteControlActive(); }, 5000));
+}
+
+// The protection against the real Windows shell: it opens the Start menu and asks the guard
+// whether clicks there would be let through. The guard only judges: no click, key or
+// accessibility action is ever sent to a power entry, which would really turn off or suspend.
+void testShellGuard() {
+    if (!gShell) {
+        std::printf("    skipped (run with --shell; it opens and closes the Start menu)\n");
+        return;
+    }
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    ComPtr<IUIAutomation> automation;
+    REQUIRE(SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&automation))));
+    ComPtr<IUIAutomation2> limits;
+    if (SUCCEEDED(automation.As(&limits))) {
+        limits->put_ConnectionTimeout(1500);
+        limits->put_TransactionTimeout(1500);
+    }
+    auto tap = [](WORD vk) {
+        INPUT in[2]{};
+        for (int i = 0; i < 2; ++i) {
+            in[i].type = INPUT_KEYBOARD;
+            in[i].ki.wVk = vk;
+            in[i].ki.dwFlags = i ? KEYEVENTF_KEYUP : 0;
+        }
+        SendInput(2, in, sizeof(INPUT));
+    };
+    auto processOf = [](DWORD id) {
+        std::wstring name;
+        if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id)) {
+            wchar_t path[1024];
+            DWORD size = 1024;
+            if (QueryFullProcessImageNameW(process, 0, path, &size)) name.assign(path, size);
+            CloseHandle(process);
+        }
+        return name.substr(name.find_last_of(L'\\') + 1);
+    };
+    struct Item {
+        ComPtr<IUIAutomationElement> element;
+        input::UiTarget target;
+        POINT centre{};
+    };
+    // Only the Start menu is searched: asking every shell window would also wait for apps
+    // that Windows has suspended.
+    auto buttons = [&] {
+        std::vector<Item> out;
+        ComPtr<IUIAutomationElement> root;
+        ComPtr<IUIAutomationCondition> all;
+        ComPtr<IUIAutomationElementArray> windows;
+        automation->CreateTrueCondition(&all);
+        if (FAILED(automation->GetRootElement(&root)) || !root ||
+            FAILED(root->FindAll(TreeScope_Children, all.Get(), &windows)) || !windows)
+            return out;
+        int count = 0;
+        windows->get_Length(&count);
+        const uint64_t deadline = steadyMs() + 12000;
+        for (int w = 0; w < count && steadyMs() < deadline; ++w) {
+            ComPtr<IUIAutomationElement> top;
+            int id = 0;
+            windows->GetElement(w, &top);
+            top->get_CurrentProcessId(&id);
+            const std::wstring process = processOf(static_cast<DWORD>(id));
+            if (_wcsicmp(process.c_str(), L"StartMenuExperienceHost.exe") != 0 &&
+                _wcsicmp(process.c_str(), L"SearchHost.exe") != 0)
+                continue;
+            ComPtr<IUIAutomationElementArray> found;
+            if (FAILED(top->FindAll(TreeScope_Descendants, all.Get(), &found)) || !found) continue;
+            int n = 0;
+            found->get_Length(&n);
+            std::printf("    window of %s: %d elements\n", narrow(process).c_str(), n);
+            for (int i = 0; i < n && i < 600 && steadyMs() < deadline; ++i) {
+                Item item;
+                found->GetElement(i, &item.element);
+                CONTROLTYPEID kind = 0;
+                item.element->get_CurrentControlType(&kind);
+                if (kind != UIA_ButtonControlTypeId && kind != UIA_MenuItemControlTypeId &&
+                    kind != UIA_ListItemControlTypeId)
+                    continue;
+                RECT r{};
+                item.element->get_CurrentBoundingRectangle(&r);
+                if (r.right <= r.left || r.bottom <= r.top) continue;
+                item.centre = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+                int owner = 0;
+                item.element->get_CurrentProcessId(&owner);
+                item.target.process = processOf(static_cast<DWORD>(owner));
+                BSTR text = nullptr;
+                if (SUCCEEDED(item.element->get_CurrentName(&text)) && text) item.target.name = text;
+                SysFreeString(text);
+                text = nullptr;
+                if (SUCCEEDED(item.element->get_CurrentAutomationId(&text)) && text) item.target.automationId = text;
+                SysFreeString(text);
+                out.push_back(std::move(item));
+            }
+        }
+        return out;
+    };
+
+    POINT saved;
+    GetCursorPos(&saved);
+    std::atomic<int> refused{0};
+    input::PowerGuard guard([&] { ++refused; });
+    auto judge = [&](POINT at, int16_t button, double* ms = nullptr) {
+        SetCursorPos(at.x, at.y);
+        Sleep(150);
+        InputEvent e{};
+        e.type = static_cast<uint8_t>(InputType::MouseButton);
+        e.data = button;
+        e.flags = kInputDown;
+        const uint64_t start = steadyUs();
+        const bool allowed = guard.allows(e);
+        if (ms) *ms = (steadyUs() - start) / 1000.0;
+        e.flags = 0;
+        guard.allows(e);
+        return allowed;
+    };
+
+    tap(VK_LWIN);
+    Sleep(1800);
+    auto items = buttons();
+    const Item* power = nullptr;
+    const Item* ordinary = nullptr;
+    for (const auto& item : items) {
+        if (input::isPowerControl(item.target)) {
+            if (!power) power = &item;
+        } else if (!ordinary && _wcsicmp(item.target.process.c_str(), L"StartMenuExperienceHost.exe") == 0) {
+            ordinary = &item;
+        }
+    }
+    std::printf("    Start menu: %zu controls found\n", items.size());
+    CHECK(power != nullptr);
+    if (power) {
+        std::printf("    power button: '%s' id '%s'\n", narrow(power->target.name).c_str(),
+                    narrow(power->target.automationId).c_str());
+        double ms = 0;
+        CHECK(!judge(power->centre, 0, &ms));
+        std::printf("    click on it refused (judged in %.1f ms)\n", ms);
+        if (ordinary) {
+            const bool allowed = judge(ordinary->centre, 0, &ms);
+            std::printf("    click on '%s' allowed: %s (%.1f ms)\n", narrow(ordinary->target.name).c_str(),
+                        allowed ? "yes" : "no", ms);
+            CHECK(allowed);
+        }
+        // Every power entry on screen is judged. Nothing is ever activated here: the entries
+        // are only read, and the guard is asked about the pointer resting on them.
+        int entries = 0;
+        for (const auto& item : items) {
+            if (!input::isPowerControl(item.target)) continue;
+            ++entries;
+            const bool allowed = judge(item.centre, 0);
+            std::printf("    power entry '%s': %s\n", narrow(item.target.name).c_str(),
+                        allowed ? "LET THROUGH" : "refused");
+            CHECK(!allowed);
+        }
+        CHECK(entries >= 1);
+        // names in the bottom strip of the menu, where the power commands are, to spot any
+        // that the rules do not recognise
+        LONG bottom = 0;
+        for (const auto& item : items) bottom = std::max(bottom, item.centre.y);
+        for (const auto& item : items)
+            if (item.centre.y > bottom - 90)
+                std::printf("    bottom strip: '%s' id '%s'%s\n", narrow(item.target.name).c_str(),
+                            narrow(item.target.automationId).c_str(),
+                            input::isPowerControl(item.target) ? " [power]" : "");
+        tap(VK_ESCAPE);
+        Sleep(300);
+    }
+    tap(VK_ESCAPE);
+    Sleep(700);
+    // the Start button: left click opens the menu (allowed), right click the Win+X menu
+    const HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    ComPtr<IUIAutomationElement> bar, start;
+    ComPtr<IUIAutomationCondition> byId;
+    VARIANT id{};
+    id.vt = VT_BSTR;
+    id.bstrVal = SysAllocString(L"StartButton");
+    automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, id, &byId);
+    if (taskbar && SUCCEEDED(automation->ElementFromHandle(taskbar, &bar)) && bar)
+        bar->FindFirst(TreeScope_Descendants, byId.Get(), &start);
+    VariantClear(&id);
+    if (start) {
+        RECT r{};
+        start->get_CurrentBoundingRectangle(&r);
+        const POINT at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        double ms = 0;
+        CHECK(judge(at, 0, &ms));
+        std::printf("    left click on the Start button allowed (%.1f ms); right click refused\n", ms);
+        CHECK(!judge(at, 1));
+    } else {
+        std::printf("    the Start button was not found: not checked\n");
+    }
+    // Alt+F4 with the desktop in front would open "Shut Down Windows"
+    SetForegroundWindow(GetShellWindow());
+    Sleep(500);
+    wchar_t front[64] = L"";
+    GetClassNameW(GetForegroundWindow(), front, 64);
+    if (wcscmp(front, L"Progman") == 0 || wcscmp(front, L"WorkerW") == 0) {
+        CHECK(guard.allows(keyEvent(VK_LMENU, true)));
+        CHECK(!guard.allows(keyEvent(VK_F4, true)));
+        guard.allows(keyEvent(VK_F4, false));
+        guard.allows(keyEvent(VK_LMENU, false));
+        std::printf("    Alt+F4 on the desktop refused\n");
+    } else {
+        std::printf("    the desktop could not be brought to the front: Alt+F4 not checked\n");
+    }
+    SetCursorPos(saved.x, saved.y);
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -1278,10 +1773,14 @@ int wmain(int argc, wchar_t** argv) {
         const std::wstring a = argv[i];
         if (a == L"--input") gInput = true;
         else if (a == L"--stun") gStun = true;
+        else if (a == L"--shell") gShell = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep the output if a run is cut short
     logInit(tempRoot() / L"tests.log");
+    // sessions started here must never restrict the programs open on this computer
+    input::PowerGuard::configure({[](DWORD) { return false; }, false});
     const std::pair<const char*, void (*)()> tests[] = {
         {"crypto", testCrypto},
         {"pake", testPake},
@@ -1301,6 +1800,12 @@ int wmain(int argc, wchar_t** argv) {
         {"session-unattended-limits", testUnattendedAndLimits},
         {"session-relay", testRelay},
         {"input-live", testInputLive},
+        {"remote-policy", testRemotePolicy},
+        {"power-policy", testPowerPolicy},
+        {"power-privilege", testPrivilegeGuard},
+        {"remote-window", testRemoteWindow},
+        {"remote-power-session", testRemotePowerSession},
+        {"shell-guard", testShellGuard},
         {"performance", testPerformance},
     };
     int run = 0;

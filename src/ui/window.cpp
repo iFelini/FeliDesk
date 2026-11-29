@@ -8,6 +8,7 @@
 
 #include "core/log.h"
 #include "input/injector.h"
+#include "input/remote_guard.h"
 #include "ui/app_icon.h"
 
 namespace fd::ui {
@@ -35,14 +36,25 @@ float scaleFor(HWND hwnd) { return GetDpiForWindow(hwnd) / 96.0f; }
 
 Window::~Window() { destroy(); }
 
-bool Window::isRemoteInput(const MSG& m) {
-    const bool input = (m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST) ||
-                       (m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST) ||
-                       (m.message >= WM_NCMOUSEMOVE && m.message <= WM_NCXBUTTONDBLCLK) ||
-                       (m.message >= WM_NCPOINTERUPDATE && m.message <= WM_POINTERROUTEDRELEASED) ||
-                       m.message == WM_SYSCOMMAND || m.message == WM_HOTKEY;
-    if (!input || m.message == WM_HOTKEY) return false;
-    return static_cast<ULONG_PTR>(GetMessageExtraInfo()) == fd::input::kInjectedTag;
+// Records where an action comes from before the interface reacts to it.
+void Window::noteOrigin(UINT m) {
+    bool remote;
+    switch (m) {
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: case WM_MOUSEWHEEL:
+        case WM_NCLBUTTONDOWN: case WM_NCLBUTTONUP:
+            remote = fd::input::currentMessageIsRemote();
+            break;
+        case WM_KEYDOWN: case WM_SYSKEYDOWN:
+            remote = remoteKey_ = fd::input::currentMessageIsRemote();
+            break;
+        case WM_CHAR:  // produced from the key press before it
+            remote = remoteKey_ ||
+                     static_cast<ULONG_PTR>(GetMessageExtraInfo()) == fd::input::kInjectedTag;
+            break;
+        default: return;
+    }
+    remoteAction_ = remote;
+    ui_.in.remote |= remote;
 }
 
 bool Window::create(const WindowOptions& options) {
@@ -237,6 +249,7 @@ LRESULT Window::hitTest(LPARAM l) {
 
 LRESULT Window::handle(UINT m, WPARAM w, LPARAM l) {
     HWND h = hwnd_;
+    noteOrigin(m);
     auto position = [&](LPARAM lp) {
         ui_.in.x = GET_X_LPARAM(lp) / dpiScale();
         ui_.in.y = GET_Y_LPARAM(lp) / dpiScale();

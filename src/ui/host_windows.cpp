@@ -174,6 +174,8 @@ LRESULT IndicatorWindow::handle(UINT m, WPARAM w, LPARAM l) {
         }
         return 0;
     }
+    if (m == WM_QUERYENDSESSION) return App::get().mayEndSession(hwnd_, l);
+    if (m == WM_ENDSESSION && !w) ShutdownBlockReasonDestroy(hwnd_);
     return Window::handle(m, w, l);
 }
 

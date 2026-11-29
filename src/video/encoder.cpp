@@ -185,7 +185,8 @@ private:
         // Key frames are produced on demand; a long GOP avoids periodic bandwidth spikes.
         set(CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(config_.fps * 60));
         set(CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(config_.bitrate + config_.bitrate / 4));
-        set(CODECAPI_AVEncCommonQualityVsSpeed, 33);
+        // above 60 frames per second there is half the time per frame: favour speed
+        set(CODECAPI_AVEncCommonQualityVsSpeed, config_.fps > 60 ? 0u : 33u);
 
         if (hardware_) {
             ComPtr<IMFMediaEventGenerator> generator;

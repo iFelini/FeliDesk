@@ -4,6 +4,8 @@
 #include <cwctype>
 
 #include "core/util.h"
+#include "ui/remote_policy.h"
+#include "ui/strings.h"
 
 namespace fd::ui {
 
@@ -85,6 +87,15 @@ void Ui::endFrame() {
     if (in.released) active_.clear();
     // apply the pointer shape only while the mouse really is over this window
     if (in.x > -9999) SetCursor(cursor_);
+    if (steadyMs() < refusedUntil_) {
+        const std::wstring text = tr(L"Riservato a chi è davanti a questo computer",
+                                     L"Only the person at this computer can do that");
+        const float w = std::min(c.width() - 24, c.textWidth(text, 13, Weight::Medium) + 40);
+        const Rect r{(c.width() - w) / 2, c.height() - 54, w, 40};
+        c.fill(r, Color(kWhite, 0.96f), 20);
+        c.text(text, r.inset(12, 0), {13, Weight::Medium, Color(kInk), Align::Center});
+        animating_ = true;
+    }
     if (!tipText_.empty()) {
         const float w = c.textWidth(tipText_, 12.5f) + 22;
         Rect tip{tipAnchor_.cx() - w / 2, tipAnchor_.bottom() + 8, w, 28};
@@ -107,6 +118,11 @@ bool Ui::isInteractive(float x, float y) const {
     return std::any_of(interactive_.begin(), interactive_.end(), [&](const Rect& r) { return r.contains(x, y); });
 }
 
+void Ui::refuse() {
+    refusedUntil_ = steadyMs() + 2600;
+    InvalidateRect(window, nullptr, FALSE);
+}
+
 bool Ui::focusable(const std::string& id, const Rect&) {
     order_.push_back(id);
     return focus_ == id;
@@ -127,6 +143,10 @@ bool Ui::clicked(const std::string& id, const Rect& r, bool enabled) {
     if (focused && keyboardNav_)
         for (const KeyEvent& k : in.keys)
             if (k.vk == VK_RETURN || k.vk == VK_SPACE) result = true;
+    if (result && in.remote && !remoteMayUse(id)) {
+        refuse();
+        return false;
+    }
     return result;
 }
 
@@ -374,9 +394,11 @@ bool Ui::textInput(const std::string& id, const Rect& r, std::wstring& value, co
     bool enter = false;
     if (focused) {
         textFocus_ = true;
-        edit(e, value, o);
+        const bool locked = in.remote && !remoteMayUse(id);
+        if (locked && (!in.chars.empty() || !in.keys.empty())) refuse();
+        if (!locked) edit(e, value, o);
         for (const KeyEvent& k : in.keys) {
-            if (k.vk == VK_RETURN) enter = true;
+            if (k.vk == VK_RETURN && !locked) enter = true;
             if (k.vk == VK_ESCAPE) focus_.clear();
         }
     }

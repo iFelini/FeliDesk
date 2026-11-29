@@ -44,6 +44,7 @@ struct ViewerSnapshot {
     std::vector<RemoteMonitor> monitors;
     StreamPreferences preferences;
     uint64_t activeSinceMs = 0;
+    unsigned powerRefused = 0;  // times the remote computer kept a power command for its owner
 };
 
 class ViewerSession : public SessionBase {
@@ -105,6 +106,11 @@ private:
     StreamPreferences preferences_;
     std::vector<RemoteMonitor> monitors_;
     bool hevcHost_ = false, videoError_ = false;
+    unsigned powerRefused_ = 0;
+    // input routing: see InputEvent in protocol.h
+    std::atomic<bool> hostMotion_{false};
+    std::atomic<unsigned> buttonsHeld_{0};
+    std::atomic<uint16_t> motionSequence_{0};
     uint64_t stateSince_ = 0, activeSince_ = 0, reconnectStarted_ = 0;
     unsigned attempt_ = 0;
     std::atomic<uint64_t> epoch_{0};
