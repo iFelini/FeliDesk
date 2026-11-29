@@ -139,7 +139,11 @@ void RequestWindow::draw(Ui& ui) {
 }
 
 void PointerMark::place(POINT desktop, const std::wstring& name, bool dimmed, bool arrow) {
-    const bool changed = name != name_ || dimmed != dimmed_ || arrow != arrow_;
+    const uint64_t now = steadyMs();
+    if (visible() && (desktop.x != at_.x || desktop.y != at_.y)) movedAt_ = now;
+    const bool named = !movedAt_ || now - movedAt_ >= 500;
+    const bool changed = name != name_ || dimmed != dimmed_ || arrow != arrow_ || named != named_;
+    named_ = named;
     name_ = name;
     dimmed_ = dimmed;
     arrow_ = arrow;
@@ -167,6 +171,7 @@ void PointerMark::place(POINT desktop, const std::wstring& name, bool dimmed, bo
 }
 
 void PointerMark::conceal() {
+    movedAt_ = 0;
     if (hwnd() && visible()) hide();
 }
 
@@ -175,12 +180,13 @@ void PointerMark::draw(Ui& ui) {
     const float opacity = dimmed_ ? kFadedPointer : 1.0f;
     if (arrow_) {
         const char* arrow = "M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z";
-        const Rect r{1.4f, 1.7f, 27, 27};
+        const Rect r{2.8f, 2.4f, 19.2f, 19.2f};  // the size of the system one
         c.path(arrow, r, Color(colour_, opacity), 1, true);
-        c.path(arrow, r, Color(kWhite, opacity), 1.6f);
+        c.path(arrow, r, Color(kWhite, opacity), 1.4f);
     }
+    if (!named_) return;
     const float w = std::min(clientRect().w - 24, c.textWidth(name_, 11.5f, Weight::SemiBold) + 18);
-    const Rect tag{20, 27, w, 20};
+    const Rect tag{16, 22, w, 20};
     c.fill(tag, Color(colour_, opacity), 10);
     c.pushClip(tag);
     c.text(name_, {tag.x + 9, tag.y, 1000, tag.h}, {11.5f, Weight::SemiBold, Color(kInk, opacity)});
@@ -224,7 +230,7 @@ void IndicatorWindow::open() {
 }
 
 // On the controlled screen: the system pointer wears the colour of whoever uses it, with their
-// name beside it, and the other one is shown faded where they left theirs.
+// name beside it once it rests, and the other one is shown faded where they left theirs.
 void IndicatorWindow::updateMarks() {
     if (!confined_ || !session_->controlling()) {
         systemPointer().takeOff();
@@ -241,8 +247,8 @@ void IndicatorWindow::updateMarks() {
     PointerMark& other = use.viewer ? ownerMark_ : viewerMark_;
     CURSORINFO pointer{sizeof pointer};
     const bool shown = GetCursorInfo(&pointer) && (pointer.flags & CURSOR_SHOWING);
-    if (shown)
-        holder.place(pointer.ptScreenPos, use.viewer ? viewerName : ownName, !use.moving, !worn);
+    if (shown && !use.moving)
+        holder.place(pointer.ptScreenPos, use.viewer ? viewerName : ownName, true, !worn);
     else
         holder.conceal();
     const auto left = use.viewer ? input::ownerMouse().position() : session_->viewerPointer();

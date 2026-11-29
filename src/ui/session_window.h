@@ -68,6 +68,8 @@ private:
     void pointers(Ui& ui, const ViewerSnapshot& s);
     bool cursorPaused_ = false;
     uint64_t seenOwner_ = 0;
+    int restX_ = 0, restY_ = 0;  // only watching: where the owner's pointer rests
+    uint64_t restSince_ = 0;
 
     std::shared_ptr<ViewerSession> session_;
     std::shared_ptr<std::atomic<bool>> framePending_ = std::make_shared<std::atomic<bool>>(false);

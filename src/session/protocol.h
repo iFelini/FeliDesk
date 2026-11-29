@@ -44,6 +44,10 @@ enum class InputType : uint8_t { MouseMove = 1, MouseButton = 2, Wheel = 3, Key 
 //   host:   {"t":"apps","list":[{"id":"x.exe","name":"X","active":bool}]}
 // It only changes what is sent to the viewer.
 //
+// Video pacing (control channel), with a host announcing "vack": true in "accepted":
+//   viewer: {"t":"vack","f":id}  frame "f" has arrived whole
+// The host then keeps only a little video on its way (see video/rate_control.h).
+//
 // The owner's mouse (control channel, host to a viewer allowed to control):
 //   {"t":"owner","active":bool,"x":int,"y":int}  where the owner left the pointer, in pixels
 //   of the monitor being shown; "active" while the owner is using it, when the viewer's

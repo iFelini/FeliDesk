@@ -46,7 +46,8 @@ video::CursorState arrowShape(uint32_t fill, uint32_t outline, int size) {
                                           {15, 20.4f}, {12.1f, 14}, {18.5f, 14}};
     constexpr int count = static_cast<int>(std::size(points));
     size = std::clamp(size, 16, 256);
-    const float scale = size * 1.125f / 32, half = size * 0.85f / 32;
+    // a little smaller than the arrow of Windows
+    const float scale = size * 0.8f / 32, half = size * 0.75f / 32;
     const float pad = std::ceil(half);
     video::CursorState shape;
     shape.width = shape.height = size;

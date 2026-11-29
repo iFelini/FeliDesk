@@ -62,6 +62,7 @@ void SessionBase::setPeer(std::shared_ptr<net::Peer> p) {
         old = std::move(peer_);
         peer_ = std::move(p);
         bestRtt_ = 1 << 30;
+        unansweredUs_ = 0;
     }
     if (old) {
         old->close();
@@ -264,7 +265,24 @@ void SessionBase::stopServices() {
     if (manager) services_.retire(manager);
 }
 
-void SessionBase::heartbeat() { send({{"t", "ping"}, {"t0", steadyUs()}}); }
+void SessionBase::heartbeat() {
+    const uint64_t now = steadyUs();
+    uint64_t none = 0;
+    unansweredUs_.compare_exchange_strong(none, now);
+    send({{"t", "ping"}, {"t0", now}});
+}
+
+int SessionBase::pingExtraMs() const {
+    int best;
+    {
+        std::lock_guard lock(mutex_);
+        best = bestRtt_;
+    }
+    if (best == 1 << 30) return 0;
+    const uint64_t since = unansweredUs_;
+    const int waiting = since ? static_cast<int>((steadyUs() - since) / 1000) : 0;
+    return std::max(0, std::max(rtt_.load(), waiting) - best);
+}
 
 bool SessionBase::handleCommon(const std::string& type, const Json& m) {
     if (type == "ping") {
@@ -274,6 +292,7 @@ bool SessionBase::handleCommon(const std::string& type, const Json& m) {
     if (type == "pong") {
         const uint64_t t0 = m.value("t0", 0ull), th = m.value("th", 0ull), now = steadyUs();
         if (t0 && now >= t0) {
+            if (t0 >= unansweredUs_) unansweredUs_ = 0;
             const int rtt = static_cast<int>((now - t0) / 1000);
             rtt_ = rtt;
             // keep the offset measured with the lowest delay, refreshing it periodically

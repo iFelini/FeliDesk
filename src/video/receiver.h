@@ -27,7 +27,9 @@ struct ReceiverStats {
 
 class VideoReceiver {
 public:
-    VideoReceiver(std::function<void()> requestKeyFrame, std::function<void()> reportLoss);
+    // rrived is told, on the network thread, of every frame that is here as a whole.
+    VideoReceiver(std::function<void()> requestKeyFrame, std::function<void()> reportLoss,
+                  std::function<void(uint32_t frame, uint64_t captureUs)> arrived = {});
     ~VideoReceiver();
 
     // Device used for decoding; the renderer must use the same one.
@@ -55,6 +57,7 @@ private:
     void present(const DecodedImage& image);
 
     std::function<void()> requestKey_, reportLoss_;
+    const std::function<void(uint32_t, uint64_t)> arrived_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::map<uint32_t, Frame> frames_;

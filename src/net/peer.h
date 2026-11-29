@@ -86,6 +86,7 @@ private:
 };
 
 void initNetworking();  // one-time global WebRTC/SCTP tuning
+rtc::SctpSettings sctpSettings();  // the tuning it applies
 
 // Asks a STUN server for this network's public IPv4 address. Blocks; empty on failure.
 std::string detectPublicAddress(const std::string& stunServer, unsigned timeoutMs);

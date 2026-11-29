@@ -107,6 +107,8 @@ protected:
     void setClipboardSync(bool enabled);
     void stopServices();
     void heartbeat();                // periodic ping
+    // How much longer than at its best the latest ping takes, or the one still unanswered.
+    int pingExtraMs() const;
     virtual Permissions effectivePermissions() const = 0;
     virtual std::string peerLabel() const = 0;
     // The session folder inside the shared one while that is granted (host), else empty.
@@ -132,6 +134,7 @@ private:
     int unread_ = 0;
     int bestRtt_ = 1 << 30;
     uint64_t bestRttAt_ = 0;
+    std::atomic<uint64_t> unansweredUs_{0};  // when the oldest ping still waiting was sent
 };
 
 }  // namespace fd

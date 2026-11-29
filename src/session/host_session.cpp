@@ -145,6 +145,7 @@ void HostSession::tick() {
         if (s->state_ == HostState::AwaitingApproval && idle > kApprovalSeconds * 1000) return s->fail("timeout");
         if (s->state_ == HostState::Active) s->reportLayout(), s->reportApps();
         if (s->state_ == HostState::AwaitingApproval || s->state_ == HostState::Active) {
+            if (s->video_) s->video_->reportSlowPing(s->pingExtraMs());
             s->heartbeat();
             if (steadyMs() - s->lastReceived_ > 12000) return s->end("lost", false);
         }
@@ -188,6 +189,11 @@ void HostSession::onControl(const Json& m) {
         if (video_) video_->requestKeyFrame();
     } else if (type == "loss") {
         if (video_) video_->reportLoss();
+    } else if (type == "vack") {
+        if (video_ && m.contains("f") && m["f"].is_number_unsigned()) {
+            confirmed_ = m["f"].get<uint32_t>();
+            video_->acknowledged(confirmed_);
+        }
     } else if (type == "mixer") {
         watchApps_ = m.value("watch", false);
         appsSent_.clear();
@@ -357,6 +363,7 @@ void HostSession::accept(const Permissions& permissions) {
           {"name", services_.config().settings().deviceName},
           {"hevc", hevc},
           {"motion", true},
+          {"vack", true},
           {"mixer", audio::appCaptureSupported()},
           {"layout", layout_ = input::foregroundLayout()}});
     setState(HostState::Active);
@@ -497,7 +504,7 @@ void HostSession::startVideo() {
     video::HostPipeline::Callbacks cb;
     cb.frame = [this](const video::EncodedFrame& f, int width, int height, Codec codec, uint64_t captureUs) {
         auto p = peer();
-        if (!p || f.data.size() > kMaxFrameBytes) return;
+        if (!p || f.data.size() > kMaxFrameBytes) return 0u;
         VideoChunkHeader h{};
         h.magic = 'V';
         h.flags = f.keyFrame ? kVideoKeyFrame : 0;
@@ -514,6 +521,7 @@ void HostSession::startVideo() {
             p->sendBinary(net::Chan::Video, &h, sizeof h, f.data.data() + offset,
                           std::min(kVideoChunkPayload, f.data.size() - offset));
         }
+        return h.frameId;
     };
     cb.cursor = [this](const video::CursorState& c, bool shape) {
         Json m = {{"t", "cursor"}, {"visible", c.visible}, {"x", c.x}, {"y", c.y}};

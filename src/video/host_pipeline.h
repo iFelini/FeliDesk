@@ -1,5 +1,5 @@
-// Host side video thread: capture -> GPU scale/convert -> encode, with frame pacing and
-// congestion-driven bitrate adaptation.
+// Host side video thread: capture -> GPU scale/convert -> encode, with frame pacing. How much
+// may be sent, and at which bitrate, is the rate controller's decision (video/rate_control.h).
 #pragma once
 #include <atomic>
 #include <functional>
@@ -10,6 +10,7 @@
 #include "video/capture.h"
 #include "video/convert.h"
 #include "video/encoder.h"
+#include "video/rate_control.h"
 
 namespace fd::video {
 
@@ -36,7 +37,8 @@ struct PipelineStats {
 class HostPipeline {
 public:
     struct Callbacks {  // invoked on the video thread
-        std::function<void(const EncodedFrame&, int width, int height, Codec codec, uint64_t captureUs)> frame;
+        // sends a frame and returns its number, or 0 if it could not be sent
+        std::function<uint32_t(const EncodedFrame&, int width, int height, Codec codec, uint64_t captureUs)> frame;
         std::function<void(const CursorState&, bool shapeChanged)> cursor;
         std::function<size_t()> backlog;  // bytes queued for the network
         std::function<void(const std::vector<MonitorInfo>&, int current)> monitors;
@@ -47,7 +49,10 @@ public:
 
     void update(const StreamSettings& settings);
     void requestKeyFrame() { keyRequested_ = true; }
-    void reportLoss() { lossReported_ = true; }
+    void reportLoss() { rate_.lost(); }
+    // The viewer has this frame and those before it.
+    void acknowledged(uint32_t frame) { rate_.received(frame, steadyUs()); }
+    void reportSlowPing(int extraMs) { rate_.slowPing(extraMs); }
     PipelineStats stats() const;
 
 private:
@@ -60,7 +65,7 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<bool> changed_{true};
     std::atomic<bool> keyRequested_{false};
-    std::atomic<bool> lossReported_{false};
+    RateController rate_;
     std::thread thread_;
 };
 

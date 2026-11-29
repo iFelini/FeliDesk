@@ -219,7 +219,17 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
             const float x = video_.x + cursor.x * kx - cursor.hotX * size;
             const float y = video_.y + cursor.y * ky - cursor.hotY * size;
             c.bitmap(tinted.data(), cursor.width, cursor.height, {x, y, cursor.width * size, cursor.height * size});
-            tag(video_.x + cursor.x * kx + 12, video_.y + cursor.y * ky + 18, 1.0f);
+            // the name only once it rests
+            const uint64_t now = steadyMs();
+            if (cursor.x != restX_ || cursor.y != restY_) {
+                restX_ = cursor.x;
+                restY_ = cursor.y;
+                restSince_ = now;
+            }
+            if (now - restSince_ >= 600)
+                tag(video_.x + cursor.x * kx + 10, video_.y + cursor.y * ky + 16, 1.0f);
+            else
+                ui.animate();
         }
         return;
     }
@@ -227,11 +237,11 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
     if (inside(owner.x, owner.y)) {
         const float x = video_.x + owner.x * kx, y = video_.y + owner.y * ky;
         const float opacity = owner.active ? 1.0f : kFadedPointer;
-        const Rect arrow{x - 4.6f, y - 2.3f, 27, 27};  // the tip of the drawing lies on the spot
+        const Rect arrow{x - 3.2f, y - 1.6f, 19.2f, 19.2f};  // the tip of the drawing lies on the spot
         c.path("M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z", arrow, Color(kOwnerPointer, opacity),
                1, true);
-        c.path("M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z", arrow, Color(kWhite, opacity), 1.6f);
-        tag(x + 14, y + 22, opacity);
+        c.path("M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z", arrow, Color(kWhite, opacity), 1.4f);
+        if (!owner.active) tag(x + 10, y + 16, opacity);  // the name only once it rests
     }
     // which colour is whose
     const float nameW = c.textWidth(ownerName, 12, Weight::Medium), meW = c.textWidth(tr(L"Tu", L"You"), 12, Weight::Medium);

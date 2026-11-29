@@ -30,7 +30,7 @@ private:
 
 // A pointer with a name, drawn over the desktop for the owner alone: the mouse goes through
 // it and it is left out of what the viewer receives. Beside the system pointer, which already
-// has its colour, only the name is drawn.
+// has its colour, only the name is drawn. The name stays away while the pointer moves.
 class PointerMark : public Window {
 public:
     PointerMark(uint32_t colour, bool outOfCapture = true) : colour_(colour), outOfCapture_(outOfCapture) {}
@@ -45,7 +45,8 @@ private:
     const uint32_t colour_;
     const bool outOfCapture_;
     std::wstring name_;
-    bool dimmed_ = false, arrow_ = true;
+    bool dimmed_ = false, arrow_ = true, named_ = true;
+    uint64_t movedAt_ = 0;
     POINT at_{LONG_MIN, LONG_MIN};
 };
 

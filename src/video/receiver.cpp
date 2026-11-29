@@ -14,8 +14,9 @@ constexpr uint64_t kKeyRequestIntervalMs = 500;
 constexpr size_t kMaxPendingFrames = 240;
 }  // namespace
 
-VideoReceiver::VideoReceiver(std::function<void()> requestKeyFrame, std::function<void()> reportLoss)
-    : requestKey_(std::move(requestKeyFrame)), reportLoss_(std::move(reportLoss)) {
+VideoReceiver::VideoReceiver(std::function<void()> requestKeyFrame, std::function<void()> reportLoss,
+                             std::function<void(uint32_t, uint64_t)> arrived)
+    : requestKey_(std::move(requestKeyFrame)), reportLoss_(std::move(reportLoss)), arrived_(std::move(arrived)) {
     thread_ = std::thread([this] { run(); });
 }
 
@@ -75,6 +76,7 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         return;
     const size_t offset = static_cast<size_t>(h.chunk) * kVideoChunkPayload;
     if (payload != std::min(kVideoChunkPayload, h.frameBytes - offset)) return;
+    bool whole = false;
     {
         std::lock_guard lock(mutex_);
         bytes_ += size;
@@ -88,7 +90,10 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         if (f.header.frameBytes != h.frameBytes || f.have[h.chunk]) return;
         memcpy(f.data.data() + offset, data + sizeof h, payload);
         f.have[h.chunk] = true;
-        if (++f.received == h.chunks) f.completedMs = steadyMs();
+        if (++f.received == h.chunks) {
+            f.completedMs = steadyMs();
+            whole = true;
+        }
         if (frames_.size() > kMaxPendingFrames) {
             frames_.clear();
             needKey_ = true;
@@ -96,6 +101,7 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         }
     }
     cv_.notify_all();
+    if (whole && arrived_) arrived_(h.frameId, h.captureUs);
 }
 
 // Called with mutex_ held. Picks the next decodable frame, if any.

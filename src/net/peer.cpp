@@ -10,24 +10,28 @@ namespace fd::net {
 
 using namespace std::chrono_literals;
 
+rtc::SctpSettings sctpSettings() {
+    rtc::SctpSettings s;
+    s.recvBufferSize = 8 * 1024 * 1024;
+    s.sendBufferSize = 8 * 1024 * 1024;
+    s.maxChunksOnQueue = 10240;
+    s.initialCongestionWindow = 32;
+    s.maxBurst = 32;
+    s.delayedSackTime = 10ms;
+    s.minRetransmitTimeout = 150ms;
+    s.maxRetransmitTimeout = 3000ms;
+    s.initialRetransmitTimeout = 500ms;
+    s.heartbeatInterval = 5s;
+    return s;
+}
+
 void initNetworking() {
     static std::once_flag once;
     std::call_once(once, [] {
         rtc::InitLogger(rtc::LogLevel::Warning, [](rtc::LogLevel level, std::string message) {
             logWrite(level <= rtc::LogLevel::Error ? "ERROR" : "WARN ", "rtc: " + message);
         });
-        rtc::SctpSettings s;
-        s.recvBufferSize = 8 * 1024 * 1024;
-        s.sendBufferSize = 8 * 1024 * 1024;
-        s.maxChunksOnQueue = 10240;
-        s.initialCongestionWindow = 32;
-        s.maxBurst = 32;
-        s.delayedSackTime = 10ms;
-        s.minRetransmitTimeout = 150ms;
-        s.maxRetransmitTimeout = 3000ms;
-        s.initialRetransmitTimeout = 500ms;
-        s.heartbeatInterval = 5s;
-        rtc::SetSctpSettings(s);
+        rtc::SetSctpSettings(sctpSettings());
     });
 }
 

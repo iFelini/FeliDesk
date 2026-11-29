@@ -6,6 +6,17 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.12.0",
+         {{L"Chi guarda conferma i fotogrammi ricevuti, e il PC controllato ne tiene in viaggio solo pochi: su una "
+           L"linea lenta calano qualità e fotogrammi invece di accumularsi ritardo (serve la 1.12.0 su entrambi).",
+           L"The viewer confirms the frames it receives and the controlled computer keeps only a few on their way: "
+           L"on a slow line quality and frame rate drop instead of delay piling up (both need 1.12.0)."},
+          {L"Puntatori più piccoli.", L"Smaller pointers."}},
+         {{L"Trascinando una finestra da remoto, video e ping non salgono più a secondi di ritardo.",
+           L"Dragging a window from remote no longer pushes video and ping to seconds of delay."},
+          {L"Il nome sotto un puntatore compare solo quando è fermo.",
+           L"The name under a pointer shows only while it rests."}},
+         {}},
         {"1.11.0",
          {{L"Durante una sessione con controllo, sul PC controllato il puntatore di Windows diventa la freccia di "
            L"FeliDesk col colore di chi lo usa: arancione il proprietario, blu chi è collegato.",

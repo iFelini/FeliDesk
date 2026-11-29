@@ -26,8 +26,11 @@ ViewerSession::ViewerSession(SessionServices& services, ConnectRequest request, 
         preferences_.audio = !saved->muted;
     }
     preferences_.clipboard = s.syncClipboard;
-    receiver_ = std::make_unique<video::VideoReceiver>([this] { send({{"t", "keyframe"}}); },
-                                                       [this] { send({{"t", "loss"}}); });
+    receiver_ = std::make_unique<video::VideoReceiver>(
+        [this] { send({{"t", "keyframe"}}); }, [this] { send({{"t", "loss"}}); },
+        [this](uint32_t frame, uint64_t) {
+            if (hostAcks_) send({{"t", "vack"}, {"f", frame}});
+        });
     stateSince_ = steadyMs();
 }
 
@@ -371,6 +374,7 @@ void ViewerSession::onAccepted(const Json& m) {
         hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
         if (token && token->size() == 32) token_ = *token;
         hostMotion_ = m.value("motion", false);
+        hostAcks_ = m.value("vack", false);
         mixerHost_ = m.value("mixer", false);
         apps_.clear();
         owner_ = {};

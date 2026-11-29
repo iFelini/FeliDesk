@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.11.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.11.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.12.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.12.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -100,9 +100,10 @@ In alto compare sempre l'**indicatore rosso**, con:
 Anche chi è collegato può spostarlo, ma non ridurlo né riaprirlo.
 
 **I due puntatori:** quando chi è collegato ha il permesso di controllo, il puntatore di Windows di
-questo PC diventa la freccia di FeliDesk, con il colore e il nome di chi la sta usando: **arancione**
-tu, **blu** l'altra persona. È di colore **acceso** mentre si muove e **sbiadito** dopo due secondi
-fermo. Dell'altra persona vedi la freccia sbiadita nel punto in cui ha lasciato il suo mouse. Nomi e
+questo PC diventa la freccia di FeliDesk, un po' più piccola di quella di Windows, con il colore di
+chi la sta usando: **arancione** tu, **blu** l'altra persona. È di colore **acceso** mentre si muove e
+**sbiadito** dopo due secondi fermo, e solo allora compare accanto il nome. Dell'altra persona vedi la
+freccia sbiadita nel punto in cui ha lasciato il suo mouse, col nome quando è ferma. Nomi e
 frecce aggiuntive li vedi solo tu: non entrano nell'immagine inviata e i clic li attraversano. Il nome
 è quello che hai dato a quel computer in **Dispositivi**, altrimenti il *Nome di questo computer*
 impostato sull'altro PC.
@@ -118,7 +119,7 @@ funzionare). Un tremolio di uno o due pixel non conta. Vale per mouse e touchpad
 i movimenti fatti da altri programmi, per esempio un altro software di controllo remoto, non contano.
 
 **Per chi si collega:** il proprio puntatore è **blu**, quello del proprietario **arancione** con il
-nome del suo computer, nel punto in cui lo ha lasciato. Il puntatore in uso è acceso, quello fermo
+nome del suo computer quando è fermo, nel punto in cui lo ha lasciato. Il puntatore in uso è acceso, quello fermo
 sbiadito: mentre il proprietario usa il mouse il tuo si sbiadisce e compare un avviso. Servono entrambi i PC con la versione 1.9.0 o successiva.
 
 Anche la **barra di chi si collega** si trascina da un punto libero (compaiono i sei puntini) e si
@@ -157,6 +158,12 @@ con frequenza almeno pari, e più banda: in prova, a 1440p, circa 21 Mbit/s in i
 25 Mbit/s a 144 fps (contro 13 a 60). Con una linea più lenta usa 60 fps o una risoluzione minore;
 in qualità *Auto* FeliDesk torna da solo a 60 fps se la banda non basta. Entrambi dovete avere la
 versione 1.1.0.
+
+**Linee lente e finestre trascinate:** chi guarda conferma i fotogrammi ricevuti e il PC controllato
+ne tiene in viaggio solo pochi. Se la linea non basta calano la nitidezza e, in parte, i fotogrammi,
+invece di accumularsi secondi di ritardo. Servono entrambi i PC con la versione 1.12.0; con una
+versione più vecchia dall'altra parte il miglioramento è solo parziale. Durante un trasferimento di
+file pesante il video può comunque rallentare.
 
 Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati al remoto.
 **Ctrl+Alt+Canc** non può essere inviato.

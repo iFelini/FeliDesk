@@ -45,6 +45,7 @@ public:
     bool controlling() const;  // an active session whose viewer may use mouse and keyboard
     // when the viewer's mouse last moved this computer's pointer, 0 if never
     uint64_t viewerUsedAt() const { return viewerUsed_; }
+    uint32_t confirmedFrame() const { return confirmed_; }  // the latest the viewer says it has
     std::string ownName() const { return services_.config().settings().deviceName; }
     bool ended() const { return snapshot().state == HostState::Ended; }
 
@@ -117,6 +118,7 @@ private:
     RECT shown_{};  // the monitor being shown; guarded by mutex_
     std::optional<POINT> viewerAt_;  // guarded by mutex_
     std::atomic<uint64_t> viewerUsed_{0};
+    std::atomic<uint32_t> confirmed_{0};
     void reportApps();
     void applyMix(const Json& message);
     uint32_t layout_ = 0;  // keyboard layout last told to the viewer

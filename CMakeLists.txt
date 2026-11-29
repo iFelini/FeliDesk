@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.11.0 LANGUAGES C CXX RC)
+project(FeliDesk VERSION 1.12.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "FeliDesk targets Windows x64 and is built with MSVC.")
@@ -106,7 +106,7 @@ add_executable(FeliDeskServer server/main.cpp ${CMAKE_BINARY_DIR}/generated/serv
 fd_target(FeliDeskServer)
 target_link_libraries(FeliDeskServer PRIVATE fd_core)
 
-add_executable(felidesk_tests tests/test_main.cpp)
+add_executable(felidesk_tests tests/test_main.cpp tests/netsim.cpp)
 fd_target(felidesk_tests)
 target_link_libraries(felidesk_tests PRIVATE fd_ui)
 # the interface code needs version 6 of the common controls, like the application manifest

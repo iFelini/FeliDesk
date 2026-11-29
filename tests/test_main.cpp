@@ -5,6 +5,8 @@
 //   felidesk_tests --input         additionally inject input into a window owned by the test
 //   felidesk_tests --perf N        measure a 1080p session for N seconds
 //   felidesk_tests --views         save pictures of the chat, drawn outside the screen
+//   felidesk_tests --net           also measure delay over simulated narrow lines (minutes)
+//   felidesk_tests --quiet         no test window: video tests use whatever moves on screen
 //   felidesk_tests --filter NAME   run only tests whose name contains NAME
 #include <winsock2.h>
 #include <windows.h>
@@ -44,6 +46,7 @@
 #include "video/convert.h"
 #include "video/encoder.h"
 #include "video/host_pipeline.h"
+#include "video/rate_control.h"
 #include "ui/backdrop.h"
 #include "ui/panels.h"
 #include "ui/session_window.h"
@@ -57,6 +60,7 @@
 #include "update/updater.h"
 #include "core/json.h"
 #include "audio/apps.h"
+#include "netsim.h"
 #include <opus.h>
 
 using namespace fd;
@@ -70,6 +74,8 @@ bool gViews = false;
 bool gSound = false;
 bool gScreen = false;
 bool gPointer = false;
+bool gNet = false;
+bool gQuiet = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -120,6 +126,11 @@ public:
 
 private:
     void run() {
+        // --quiet shows nothing: the video tests then need something else moving on the screen
+        if (gQuiet) {
+            while (!stop_) Sleep(10);
+            return;
+        }
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WNDCLASSW wc{};
         wc.lpfnWndProc = DefWindowProcW;
@@ -532,6 +543,7 @@ void testFallbackPipeline() {
             receiver.push(packet.data(), packet.size());
         }
         ++sent;
+        return head.frameId;
     };
     video::PipelineStats stats;
     {
@@ -2822,6 +2834,103 @@ void testOwnerMouse() {
     CHECK(ui::pushedThrough({2001, 500}, screen, 80) && ui::pushedThrough({-81, 500}, screen, 80));
 }
 
+// The decisions of the rate controller, with a made up clock: no network.
+void testRateControl() {
+    {  // an older viewer, which confirms nothing: the local queue and the reports of losses
+        video::RateController rate;
+        rate.setRange(600'000, 20'000'000);
+        CHECK(rate.bitrate() == 15'000'000 && !rate.feedback());
+        CHECK(rate.maySend(1000, 0) && !rate.maySend(1000, 8 * 1024 * 1024));
+        CHECK(rate.update(1'000'000) && rate.bitrate() == 11'250'000);
+        // pings far too slow: next to nothing is sent until they come back
+        rate.sent(1, 1000, 2'000'000);
+        rate.slowPing(2000);
+        CHECK(!rate.maySend(2'100'000, 0) && rate.maySend(2'600'000, 0));
+        rate.slowPing(0);
+        CHECK(rate.maySend(2'100'000, 0));
+    }
+    video::RateController rate;
+    rate.setRange(600'000, 20'000'000);
+    uint64_t now = 10'000'000;
+    rate.sent(1, 20'000, now);
+    rate.received(1, now += 40'000);
+    CHECK(rate.feedback() && rate.bitrate() == 10'000'000);  // from the middle
+    // frames not confirmed: after a few the next one waits, however empty the local queue is
+    uint32_t id = 1;
+    size_t ahead = 0;
+    while (rate.maySend(now, 0) && ahead < 10'000'000) {
+        rate.sent(++id, 20'000, now);
+        ahead += 20'000;
+    }
+    CHECK(ahead >= 20'000 && ahead <= 60'000);  // never more than a twentieth of a second or so
+    rate.received(id, now += 40'000);
+    CHECK(rate.maySend(now, 0));
+    // frames that wait in queues bring the rate down
+    const int before = rate.bitrate();
+    for (int i = 0; i < 10; ++i) {
+        rate.sent(++id, 20'000, now);
+        rate.received(id, now += 300'000);
+        rate.update(now);
+    }
+    CHECK(rate.bitrate() < before / 2 && rate.bitrate() >= 600'000);
+    // and an open path lets it climb again, while it is being used
+    const int low = rate.bitrate();
+    for (int i = 0; i < 100; ++i) {
+        const size_t bytes = static_cast<size_t>(rate.bitrate() / 8 / 60);
+        for (int f = 0; f < 12; ++f) {
+            rate.sent(++id, bytes, now);
+            rate.received(id, now += 16'700);
+            rate.update(now);
+        }
+    }
+    CHECK(rate.bitrate() > low * 2 && rate.bitrate() <= 20'000'000);
+    // a frame never confirmed does not stop the stream for ever
+    for (int i = 0; i < 8; ++i) rate.sent(++id, 500'000, now);
+    CHECK(!rate.maySend(now, 0) && rate.maySend(now + 4'000'000, 0));
+}
+
+// A window dragged on the other side, over narrow lines simulated on this computer: how late
+// the picture and the ping get. Real connections, no capture and nothing shown.
+void testCongestion() {
+    if (!gNet) {
+        std::printf("    skipped (run with --net; takes a few minutes of local traffic)\n");
+        return;
+    }
+    struct Line {
+        const char* name;
+        netsim::Scenario s;
+    };
+    const Line lines[] = {{"10 Mbit/s, 40 ms, coda 1 MB", {10, 20, 1024}},
+                          {"30 Mbit/s, 24 ms, coda 2 MB", {30, 12, 2048, true, true, 0, 30}},
+                          {"4 Mbit/s, 80 ms, coda 512 kB", {4, 40, 512}},
+                          {"20 Mbit/s, 60 ms, 120 fps", {20, 30, 1024, true, true, 0, 30, 120}},
+                          {"10 Mbit/s, 40 ms, perdite 1%", {10, 20, 1024, true, true, 0, 20, 60, 10, 1.0}}};
+    std::printf("    %-30s %-9s %7s %7s %8s %9s %6s %6s %6s %4s\n", "linea", "chi guarda", "mediana", "p95",
+                "peggiore", "ping p95", "fps", "Mbit/s", "tardi", "key");
+    // as 1.11.0, as an older viewer with this host, and with both up to date
+    const std::tuple<const char*, bool, bool> variants[] = {
+        {"1.11.0", false, false}, {"vecchio", false, true}, {"nuovo", true, true}};
+    for (const Line& line : lines) {
+        for (const auto& [name, feedback, hints] : variants) {
+            netsim::Scenario s = line.s;
+            s.feedback = feedback;
+            s.pingHints = hints;
+            const netsim::Result r = netsim::run(s);
+            REQUIRE(r.connected);
+            std::printf("    %-30s %-9s %6.0fms %5.0fms %6.0fms %7.0fms %6.1f %6.1f %5.1f%% %4d\n", line.name,
+                        name, r.medianMs, r.p95Ms, r.worstMs, r.pingP95Ms, r.fps, r.mbps,
+                        r.lateShare * 100, r.keyRequests);
+            std::fflush(stdout);
+            if (feedback) {  // what both up to date must do
+                const bool lossy = line.s.lossPercent > 0;
+                CHECK(r.p95Ms < 300 && r.lateShare < 0.03);
+                CHECK(lossy || (r.mbps > std::min<double>(line.s.mbps, line.s.maxMbps) * 0.65 && r.fps > 40));
+                CHECK(lossy || r.pingP95Ms < 400);
+            }
+        }
+    }
+}
+
 // The pointer the controlled computer wears. The one of this computer is changed only with
 // --pointer, for a moment.
 void testPointer() {
@@ -2845,15 +2954,20 @@ void testPointer() {
     CHECK(arrow.width == 32 && arrow.height == 32 && arrow.pixels.size() == 32 * 32 * 4);
     CHECK(arrow.hotX == arrow.hotY && arrow.hotX >= 1 && arrow.hotX <= 2);
     CHECK(pixel(arrow, arrow.hotX, arrow.hotY)[3] > 100);
-    CHECK((pixel(arrow, 6, 12) == std::array<int, 4>{0x2F, 0x7B, 0xFF, 255}));
+    CHECK((pixel(arrow, 4, 8) == std::array<int, 4>{0x2F, 0x7B, 0xFF, 255}));
     const auto edge = pixel(arrow, 0, 10);
     CHECK(edge[0] == 255 && edge[1] == 255 && edge[2] == 255 && edge[3] > 150);
     CHECK(pixel(arrow, 28, 4)[3] == 0 && pixel(arrow, 30, 30)[3] == 0);
+    // smaller than the arrow of Windows: nothing below the 19th row or beyond the 15th column
+    bool compact = true;
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) compact = compact && ((x < 15 && y < 19) || pixel(arrow, x, y)[3] == 0);
+    CHECK(compact);
     // what the viewer gets, once coloured there, is that same arrow
     const video::CursorState neutral = ui::arrowShape(0xFFFFFF, 0x000000, 32);
     video::CursorState seen = neutral;
     seen.pixels = ui::tintPointer(neutral.pixels, ui::kMyPointer);
-    CHECK(pixel(seen, 6, 12) == pixel(arrow, 6, 12) && pixel(seen, 0, 10) == pixel(arrow, 0, 10));
+    CHECK(pixel(seen, 4, 8) == pixel(arrow, 4, 8) && pixel(seen, 0, 10) == pixel(arrow, 0, 10));
     CHECK(ui::arrowShape(0, 0, 4096).width == 256 && ui::arrowShape(0, 0, 1).width == 16);
 
     // other pointers: light takes the colour and the dark edge stays...
@@ -2877,7 +2991,7 @@ void testPointer() {
     video::CursorState back;
     CHECK(video::readCursor(made, back));
     CHECK(back.width == 32 && back.hotX == arrow.hotX && back.hotY == arrow.hotY);
-    const auto inside = pixel(back, 6, 12);
+    const auto inside = pixel(back, 4, 8);
     CHECK(std::abs(inside[0] - 0x2F) <= 2 && std::abs(inside[1] - 0x7B) <= 2 && inside[2] >= 253);
     DestroyCursor(made);
 
@@ -2956,6 +3070,8 @@ void testOwnerSession() {
     REQUIRE(host != nullptr);
     CHECK(!host->viewerPointer());
     CHECK(host->controlling() && host->viewerUsedAt() == 0);
+    // the real pipeline paces itself on the frames this viewer confirms
+    CHECK(waitFor([&] { return host->confirmedFrame() >= 3; }, 8000));
     // each calls the other by the name their computer gives itself, or by the one given here
     CHECK(v->remoteName() == "Host di prova" && host->remoteName() == "Viewer di prova");
     pair->host->config().upsertDevice({pair->viewer->myId(), "Viewer di prova", "Marco", "", false, 0});
@@ -3298,6 +3414,8 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--sound") gSound = true;
         else if (a == L"--screen") gScreen = true;
         else if (a == L"--pointer") gPointer = true;
+        else if (a == L"--net") gNet = true;
+        else if (a == L"--quiet") gQuiet = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }
@@ -3332,6 +3450,8 @@ int wmain(int argc, wchar_t** argv) {
         {"input-live", testInputLive},
         {"backdrop", testBackdrop},
         {"remote-policy", testRemotePolicy},
+        {"rate-control", testRateControl},
+        {"congestion", testCongestion},
         {"owner-mouse", testOwnerMouse},
         {"owner-session", testOwnerSession},
         {"owner-views", testOwnerViews},

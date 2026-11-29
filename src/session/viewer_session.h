@@ -138,6 +138,7 @@ private:
     std::vector<RemoteApp> apps_;
     // input routing: see InputEvent in protocol.h
     std::atomic<bool> hostMotion_{false};
+    std::atomic<bool> hostAcks_{false};  // the host paces its video on the frames confirmed
     std::atomic<uint32_t> hostLayout_{0};
     std::atomic<unsigned> buttonsHeld_{0};
     std::atomic<uint16_t> motionSequence_{0};

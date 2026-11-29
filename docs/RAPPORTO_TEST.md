@@ -1,4 +1,57 @@
-# FeliDesk 1.11.0 – rapporto dei test
+# FeliDesk 1.12.0 – rapporto dei test
+
+Data: 30 novembre 2026, un solo computer. **La 1.12.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Il video si regola sulle conferme di chi guarda: poco in viaggio, bitrate secondo il ritardo.
+- Puntatori più piccoli, nome visibile solo quando sono fermi.
+
+## La causa del ritardo
+Il programma rallentava solo quando la coda locale superava una soglia, ma la libreria di rete accetta
+fino a 8 MB prima di mostrarne una: su una linea da 10 Mbit/s sono secondi di video già in coda, e il
+ping, sulla stessa connessione, aspetta dietro.
+
+## Misure su linee simulate (`congestion --net`)
+Due connessioni vere sullo stesso PC attraverso un relè che limita velocità, ritardo e coda; il video
+è fatto di byte casuali della grandezza che darebbe il codificatore, e la riga 1.11.0 usa la stessa
+regola di invio di quella versione, riprodotta nel banco di prova. 10 secondi di "finestra
+trascinata"; ritardo dalla cattura all'arrivo.
+
+| Linea | Versione | Mediana | 95% | Ping 95% | fps | Mbit/s |
+|---|---|---|---|---|---|---|
+| 10 Mbit/s, 40 ms | 1.11.0 | 9960 ms | 11131 ms | * | 14 | 4,8 |
+| | **1.12.0** | **61 ms** | **79 ms** | 87 ms | 56 | 8,9 |
+| 30 Mbit/s, 24 ms | 1.11.0 | 317 ms | 554 ms | 591 ms | 41 | 20,8 |
+| | **1.12.0** | **49 ms** | **69 ms** | 67 ms | 58 | 27,0 |
+| 4 Mbit/s, 80 ms | 1.11.0 | 9066 ms | 12278 ms | * | 10 | 3,3 |
+| | **1.12.0** | **71 ms** | **105 ms** | 132 ms | 55 | 3,6 |
+| 20 Mbit/s, 60 ms, 120 fps | 1.11.0 | 296 ms | 459 ms | 1680 ms | 7 | 1,8 |
+| | **1.12.0** | **63 ms** | **76 ms** | 101 ms | 114 | 18,1 |
+| 10 Mbit/s, perdite 1% | 1.11.0 | 3950 ms | 8501 ms | * | 26 | 7,8 |
+| | **1.12.0** | **32 ms** | **136 ms** | 535 ms | 48 | 1,5 |
+
+\* quasi nessun ping è tornato in tempo utile: il valore misurato non è rappresentativo.
+
+Con l'1% di pacchetti persi il video resta puntuale ma usa poca banda (immagine meno nitida): è il
+limite del controllo di congestione di SCTP. Gli altri tre algoritmi disponibili, provati, non vanno
+meglio. Con chi guarda **non aggiornato** e il PC controllato nuovo la mediana sta tra 34 e 233 ms, ma
+il 95% arriva da 0,3 a 4 secondi. Una corsa per scenario: i numeri variano di qualche decina di
+millisecondi da una all'altra.
+
+## Esito: 41 voci, 1126 controlli, 0 errori, viste comprese
+`rate-control` (decisioni del regolatore con un orologio finto), `owner-session` (una sessione vera
+conferma i fotogrammi), `pointer` (freccia più piccola). Eseguiti con `--quiet`, senza la finestra
+delle prove video, con un gioco aperto sullo schermo. `congestion --net` eseguita a parte: 30
+controlli, 0 errori. Saltati quelli che muovono il mouse o cambiano il puntatore, il suono, lo STUN
+pubblico e le prestazioni.
+
+**Non verificati:** il miglioramento tra due PC veri, con la cattura e il codificatore reali su una
+linea lenta; i puntatori più piccoli e il nome nascosto visti sullo schermo; le prestazioni durante un
+trasferimento di file.
+
+---
+
+# Rapporto della versione 1.11.0
 
 Data: 29 novembre 2026, un solo computer. **La 1.11.0 non è ancora stata provata tra due PC.**
 

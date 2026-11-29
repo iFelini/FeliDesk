@@ -112,9 +112,9 @@ void HostPipeline::run() {
     CursorState cursor;
     uint64_t sentShape = 0;
     StreamSettings s;
-    int width = 0, height = 0, fps = 60, bitrate = 0, maxBitrate = 0;
+    int width = 0, height = 0, fps = 60, bitrate = 0, maxBitrate = 0;  // bitrate: the encoder's
     int autoHeight = 0;  // temporary resolution reduction in automatic mode
-    uint64_t lastEncode = 0, lastRate = 0, holdUntil = 0, lowSince = 0, highSince = 0, retryAt = 0;
+    uint64_t lastEncode = 0, lastRate = 0, lowSince = 0, highSince = 0, retryAt = 0;
     uint64_t imageUs = 0;  // when the newest desktop image was acquired
     double tokens = 1.0;
     uint64_t refilled = steadyUs();
@@ -160,7 +160,8 @@ void HostPipeline::run() {
                               kMaxBitrate);
         };
         maxBitrate = budget(fps);
-        bitrate = bitrate ? std::clamp(bitrate, kMinBitrate, maxBitrate) : std::min(maxBitrate, maxBitrate * 3 / 4);
+        rate_.setRange(kMinBitrate, maxBitrate);
+        bitrate = rate_.bitrate();
         EncoderConfig config;
         config.codec = s.codec;
         config.width = w;
@@ -180,6 +181,8 @@ void HostPipeline::run() {
         if (fps > 60 && !encoder->hardware()) {
             fps = config.fps = 60;
             maxBitrate = budget(fps);
+            rate_.setRange(kMinBitrate, maxBitrate);
+            config.bitrate = bitrate = rate_.bitrate();
             encoder.reset();
             encoder = VideoEncoder::create(capture->device(), config);
         }
@@ -205,7 +208,10 @@ void HostPipeline::run() {
                     next = settings_;
                 }
                 const bool monitorChanged = next.monitor != s.monitor || next.forceGdi != s.forceGdi;
-                if (next.quality != s.quality) autoHeight = bitrate = 0;
+                if (next.quality != s.quality) {
+                    autoHeight = 0;
+                    rate_.forget();
+                }
                 if (next.fps != s.fps || next.quality != s.quality || monitorChanged) {
                     fpsLimit = 0;
                     shortOfBandwidth = false;
@@ -279,10 +285,13 @@ void HostPipeline::run() {
                 !pending && ((refine > 0 && t - imageUs > interval * 3 / 2) || t - lastEncode > 1000000);
             if ((pending || idleRefresh || keyRequested_) && tokens >= kReadyTokens) {
                 const size_t backlog = callbacks_.backlog ? callbacks_.backlog() : 0;
-                const size_t limit = std::max<size_t>(256 * 1024, static_cast<size_t>(bitrate) / 8 / 6);
-                if (backlog > limit) {
-                    lossReported_ = true;  // network cannot keep up: skip this frame
-                    tokens = 0;
+                if (!rate_.maySend(t, backlog)) {
+                    // The network cannot take it yet. A viewer that confirms will soon make room,
+                    // and then the newest picture goes; with a silent one this slot is given up.
+                    if (rate_.feedback())
+                        timer.sleepUs(2000);
+                    else
+                        tokens = 0;
                 } else {
                     if (!pending && refine > 0) --refine;
                     const uint64_t stamp = pending ? imageUs : t;
@@ -303,7 +312,8 @@ void HostPipeline::run() {
                         continue;
                     }
                     for (const auto& f : frames) {
-                        callbacks_.frame(f, width, height, s.codec, f.timestampUs);
+                        if (const uint32_t id = callbacks_.frame(f, width, height, s.codec, f.timestampUs))
+                            rate_.sent(id, f.data.size(), steadyUs());
                         ++statFrames;
                         failures = 0;
                     }
@@ -315,16 +325,13 @@ void HostPipeline::run() {
 
             // ---- bitrate adaptation ----
             const uint64_t ms = steadyMs();
-            if (ms - lastRate >= 500) {
+            rate_.update(steadyUs());
+            if (encoder && rate_.bitrate() != bitrate) {
+                bitrate = rate_.bitrate();
+                encoder->setBitrate(bitrate);
+            }
+            if (encoder && ms - lastRate >= 500) {
                 lastRate = ms;
-                const int before = bitrate;
-                if (lossReported_.exchange(false)) {
-                    bitrate = std::max(kMinBitrate, bitrate * 3 / 4);
-                    holdUntil = ms + 2000;
-                } else if (ms > holdUntil) {
-                    bitrate = std::min(maxBitrate, bitrate + bitrate / 12 + 100'000);
-                }
-                if (bitrate != before) encoder->setBitrate(bitrate);
                 if (s.quality == Quality::Auto) {
                     const double bpp = double(bitrate) / (double(width) * height * fps);
                     // When bandwidth runs short, extra frames per second go first, then pixels.
