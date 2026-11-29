@@ -1,0 +1,6 @@
+#pragma once
+
+#define FD_VERSION_STRING "@PROJECT_VERSION@"
+#define FD_VERSION_WSTRING L"@PROJECT_VERSION@"
+// Wire protocol version; peers with a different major value refuse to talk.
+#define FD_PROTOCOL_VERSION 1

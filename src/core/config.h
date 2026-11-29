@@ -1,0 +1,133 @@
+// Persistent settings, address book (favourites / recents) and unattended authorisations.
+#pragma once
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <json.hpp>
+
+#include "core/util.h"
+
+namespace fd {
+
+using Json = nlohmann::json;
+
+struct Permissions {
+    bool view = true;
+    bool control = true;
+    bool audio = true;
+    bool files = true;
+    bool clipboard = true;
+    bool operator==(const Permissions&) const = default;
+    Json toJson() const;
+    static Permissions fromJson(const Json& j);
+    Permissions intersect(const Permissions& o) const {
+        return {view && o.view, control && o.control, audio && o.audio, files && o.files, clipboard && o.clipboard};
+    }
+};
+
+enum class Quality { Auto = 0, Smooth = 1, Sharp = 2, DataSaver = 3 };
+
+struct Settings {
+    std::string language;  // "it", "en" or empty (follow Windows)
+    std::string deviceName;
+
+    // network
+    std::string serverUrl;  // ws://host:port of the rendezvous server
+    std::string serverKey;
+    bool hostServer = false;  // run the rendezvous/relay server inside this app
+    int serverPort = 21116;
+    bool serverRelay = true;
+    std::string serverPublicAddress;
+    std::string stunServer = "stun:stun.l.google.com:19302";
+    std::string turnUrl;  // optional external TURN: host:port
+    std::string turnUser;
+    std::string turnPassword;  // stored DPAPI-protected
+
+    // security
+    bool allowIncoming = true;
+    bool codeSkipsApproval = false;
+    bool renewCodeAfterSession = true;
+    bool lockAfterSession = false;
+    Permissions defaultPermissions;
+    bool unattendedEnabled = false;
+    std::string unattendedSecret;  // base64(DPAPI(derived password))
+    Permissions unattendedPermissions;
+
+    // video / audio
+    Quality quality = Quality::Auto;
+    int maxHeight = 0;  // 0 = native resolution
+    int fps = 60;
+    bool preferHevc = false;
+    bool playAudio = true;
+    bool syncClipboard = true;
+
+    std::string downloadDir;
+    bool startWithWindows = false;
+    bool minimizeToTray = true;
+};
+
+struct DeviceEntry {
+    std::string id;
+    std::string name;
+    std::string alias;
+    std::string publicKey;  // base64, pinned on first successful connection
+    bool favorite = false;
+    int64_t lastConnected = 0;
+    std::string displayName() const { return !alias.empty() ? alias : (!name.empty() ? name : id); }
+};
+
+struct TrustedEntry {
+    std::string publicKey;
+    std::string id;
+    std::string name;
+    Permissions permissions;
+    int64_t added = 0;
+    int64_t lastSeen = 0;
+};
+
+// Thread-safe store. Readers take copies; writers go through update(), which saves to disk.
+class Config {
+public:
+    explicit Config(fs::path directory);
+    const fs::path& directory() const { return dir_; }
+
+    Settings settings() const;
+    std::vector<DeviceEntry> devices() const;
+    std::vector<TrustedEntry> trusted() const;
+
+    template <class Fn>
+    void update(Fn&& fn) {
+        {
+            std::lock_guard lock(mutex_);
+            fn(settings_);
+        }
+        save();
+    }
+
+    void recordConnection(const std::string& id, const std::string& name, const std::string& publicKey);
+    std::optional<DeviceEntry> device(const std::string& id) const;
+    void setFavorite(const std::string& id, bool favorite);
+    void setAlias(const std::string& id, const std::string& alias);
+    void removeDevice(const std::string& id);
+    void upsertDevice(const DeviceEntry& entry);
+
+    void trust(const TrustedEntry& entry);
+    void revoke(const std::string& publicKey);
+    std::optional<TrustedEntry> findTrusted(const std::string& publicKey) const;
+    void touchTrusted(const std::string& publicKey);
+
+    fs::path downloadDirectory() const;
+
+private:
+    void load();
+    void save();
+    fs::path dir_;
+    mutable std::mutex mutex_;
+    std::mutex saveMutex_;
+    Settings settings_;
+    std::vector<DeviceEntry> devices_;
+    std::vector<TrustedEntry> trusted_;
+};
+
+}  // namespace fd

@@ -1,0 +1,90 @@
+// The controlled side: authenticates the viewer, waits for the owner's decision, then
+// streams screen and audio and applies input, strictly within the granted permissions.
+#pragma once
+#include "audio/audio.h"
+#include "input/injector.h"
+#include "session/session.h"
+#include "video/host_pipeline.h"
+
+namespace fd {
+
+enum class HostState { Negotiating, Authenticating, AwaitingApproval, Active, Ended };
+
+struct HostSnapshot {
+    HostState state = HostState::Negotiating;
+    std::string peerId, peerName, sas, fingerprint;
+    bool codeVerified = false;
+    bool knownDevice = false;
+    Permissions permissions;
+    uint64_t activeSinceMs = 0;
+    uint64_t approvalDeadlineMs = 0;
+    bool interrupted = false;  // connection lost, waiting for the viewer to come back
+    video::PipelineStats video;
+};
+
+class HostSession : public SessionBase {
+public:
+    static constexpr unsigned kApprovalSeconds = 60;
+
+    HostSession(SessionServices& services, const std::string& peerId, Bytes peerKey, const std::string& sessionId);
+    ~HostSession() override;
+
+    const Bytes& peerKey() const { return peerKey_; }
+    void start(const Json& offer);                // executor
+    void handleSignal(const Json& body);          // executor
+    void approve(const Permissions& permissions, bool allowUnattended);  // any thread
+    void reject();                                // any thread
+    void setPermissions(const Permissions& permissions);                 // any thread
+    void disconnect();                            // any thread: the owner ends the session
+    void end(const std::string& reason, bool revoke);                    // executor
+    HostSnapshot snapshot() const;
+    bool ended() const { return snapshot().state == HostState::Ended; }
+
+protected:
+    Permissions effectivePermissions() const override;
+
+private:
+    std::shared_ptr<HostSession> self() { return std::static_pointer_cast<HostSession>(shared_from_this()); }
+    void onControl(const Json& message);
+    void onInput(const uint8_t* data, size_t size);
+    void onHello(const Json& message);
+    void onReveal(const Json& message);
+    void onPake(const Json& message);
+    void decide();
+    void accept(const Permissions& permissions);
+    void applyPermissions();
+    void applyStreamSettings(const Json& settings);
+    void startVideo();
+    void tick();
+    void setState(HostState state);
+    void fail(const char* reason);
+
+    const Bytes peerKey_;
+    HostState state_ = HostState::Negotiating;
+    std::string peerName_;
+    Bytes commit_, nonce_;
+    Transcript transcript_;
+    AuthMethod method_ = AuthMethod::Ask;
+    std::unique_ptr<crypto::Jpake> pake_;
+    bool attemptOpen_ = false;
+    bool authenticated_ = false;  // code, password or resume token proven
+    bool failing_ = false;
+    Permissions permissions_{false, false, false, false, false};
+    uint64_t stateSince_ = 0;
+    uint64_t activeSince_ = 0;
+    video::StreamSettings stream_;
+    bool wantAudio_ = true;
+    bool wantClipboard_ = true;
+    std::atomic<bool> inputAllowed_{false};
+    std::atomic<bool> filesAllowed_{false};
+    std::atomic<bool> clipboardAllowed_{false};
+    std::unique_ptr<video::HostPipeline> video_;
+    std::unique_ptr<audio::AudioSender> audio_;
+    input::InputInjector injector_;
+    std::vector<video::MonitorInfo> monitors_;
+    uint32_t frameId_ = 0;
+    uint64_t inputWindow_ = 0;
+    int inputCount_ = 0;
+};
+
+}  // namespace fd

@@ -1,0 +1,211 @@
+#include "session/session.h"
+
+#include <cctype>
+
+#include "core/log.h"
+
+namespace fd {
+
+Transcript makeTranscript(const Bytes& hostKey, const Bytes& viewerKey, const std::string& hostFp,
+                          const std::string& viewerFp, const Bytes& hostNonce, const Bytes& viewerNonce) {
+    Transcript t;
+    crypto::Sha256 h;
+    h.field("FeliDesk-auth-v1").field(hostKey).field(viewerKey).field(hostFp).field(viewerFp).field(hostNonce).field(
+        viewerNonce);
+    t.hash = h.finish();
+    auto s = crypto::hmacSha256(t.hash.data(), t.hash.size(), "sas", 3);
+    uint32_t v;
+    memcpy(&v, s.data(), 4);
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%03u %03u", (v % 1000000) / 1000, v % 1000);
+    t.sas = buf;
+    return t;
+}
+
+std::string confirmationMac(const Bytes& key, const char* role, const Transcript& t) {
+    std::string data = role;
+    data.append(reinterpret_cast<const char*>(t.hash.data()), t.hash.size());
+    auto mac = crypto::hmacSha256(key, data);
+    return base64Encode(mac.data(), mac.size());
+}
+
+std::string deriveUnattendedSecret(const std::string& password, const Bytes& hostKey) {
+    static constexpr char label[] = "FeliDesk-unattended-v1";
+    Bytes salt(label, label + sizeof label - 1);
+    salt.insert(salt.end(), hostKey.begin(), hostKey.end());
+    return base64Encode(crypto::pbkdf2Sha256(password, salt, 200000, 32));
+}
+
+std::string normalizeCode(const std::string& code) {
+    std::string out;
+    for (unsigned char c : code)
+        if (std::isalnum(c)) out += static_cast<char>(std::toupper(c));
+    return out;
+}
+
+SessionBase::SessionBase(SessionServices& services, std::string peerId, std::string sessionId)
+    : services_(services), peerId_(std::move(peerId)), sessionId_(std::move(sessionId)) {}
+
+SessionBase::~SessionBase() = default;
+
+std::shared_ptr<net::Peer> SessionBase::peer() const {
+    std::lock_guard lock(mutex_);
+    return peer_;
+}
+
+void SessionBase::setPeer(std::shared_ptr<net::Peer> p) {
+    std::shared_ptr<net::Peer> old;
+    {
+        std::lock_guard lock(mutex_);
+        old = std::move(peer_);
+        peer_ = std::move(p);
+        bestRtt_ = 1 << 30;
+    }
+    if (old) {
+        old->close();
+        services_.retire(old);
+    }
+}
+
+bool SessionBase::send(const Json& message) {
+    auto p = peer();
+    return p && p->sendText(net::Chan::Control, message.dump(-1, ' ', false, Json::error_handler_t::replace));
+}
+
+net::PeerStats SessionBase::peerStats() const {
+    auto p = peer();
+    return p ? p->stats() : net::PeerStats{};
+}
+
+std::vector<ChatMessage> SessionBase::chat() const {
+    std::lock_guard lock(mutex_);
+    return chat_;
+}
+int SessionBase::unreadChat() const {
+    std::lock_guard lock(mutex_);
+    return unread_;
+}
+void SessionBase::markChatRead() {
+    std::lock_guard lock(mutex_);
+    unread_ = 0;
+}
+
+void SessionBase::sendChat(const std::string& text) {
+    if (text.empty() || text.size() > 4000) return;
+    if (!send({{"t", "chat"}, {"text", text}})) return;
+    {
+        std::lock_guard lock(mutex_);
+        chat_.push_back({true, text, unixSeconds()});
+        if (chat_.size() > 500) chat_.erase(chat_.begin());
+    }
+    services_.changed();
+}
+
+std::shared_ptr<files::TransferManager> SessionBase::transfers() const {
+    std::lock_guard lock(mutex_);
+    return files_;
+}
+
+void SessionBase::startServices(bool host) {
+    {
+        std::lock_guard lock(mutex_);
+        if (files_) return;
+    }
+    files::TransferManager::Hooks hooks;
+    // The manager is destroyed before the session (stopServices), so `this` stays valid.
+    hooks.send = [this](const void* data, size_t size) {
+        auto p = peer();
+        return p && p->sendBinary(net::Chan::File, data, size);
+    };
+    hooks.buffered = [this]() -> size_t {
+        auto p = peer();
+        return p ? p->buffered(net::Chan::File) : 0;
+    };
+    hooks.downloadDir = [this] { return services_.config().downloadDirectory(); };
+    hooks.allowed = [this] { return effectivePermissions().files; };
+    hooks.changed = [this] { services_.changed(); };
+    auto manager = std::make_shared<files::TransferManager>(host, std::move(hooks));
+    std::lock_guard lock(mutex_);
+    files_ = std::move(manager);
+}
+
+void SessionBase::setClipboardSync(bool enabled) {
+    // called on the executor only
+    if (!enabled) {
+        clipboard_.reset();
+        return;
+    }
+    if (clipboard_) return;
+    clipboard_ = std::make_unique<input::ClipboardSync>([this](const input::ClipboardData& d) {
+        if (!effectivePermissions().clipboard) return;
+        Json m = {{"t", "clip"}};
+        if (!d.text.empty()) m["text"] = d.text;
+        if (!d.png.empty()) m["png"] = base64Encode(d.png);
+        auto p = peer();
+        if (!p) return;
+        const std::string s = m.dump(-1, ' ', false, Json::error_handler_t::replace);
+        if (s.size() < p->maxMessageSize()) p->sendText(net::Chan::Control, s);
+    });
+}
+
+void SessionBase::stopServices() {
+    setClipboardSync(false);
+    std::shared_ptr<files::TransferManager> manager;
+    {
+        std::lock_guard lock(mutex_);
+        manager = std::move(files_);
+    }
+    if (manager) manager->abortAll("lost");
+    // Network threads may still hold a reference; destruction happens later, off those threads.
+    if (manager) services_.retire(manager);
+}
+
+void SessionBase::heartbeat() { send({{"t", "ping"}, {"t0", steadyUs()}}); }
+
+bool SessionBase::handleCommon(const std::string& type, const Json& m) {
+    if (type == "ping") {
+        send({{"t", "pong"}, {"t0", m.value("t0", 0ull)}, {"th", steadyUs()}});
+        return true;
+    }
+    if (type == "pong") {
+        const uint64_t t0 = m.value("t0", 0ull), th = m.value("th", 0ull), now = steadyUs();
+        if (t0 && now >= t0) {
+            const int rtt = static_cast<int>((now - t0) / 1000);
+            rtt_ = rtt;
+            // keep the offset measured with the lowest delay, refreshing it periodically
+            if (rtt <= bestRtt_ || steadyMs() - bestRttAt_ > 30000) {
+                bestRtt_ = rtt;
+                bestRttAt_ = steadyMs();
+                onPong(static_cast<int64_t>(th) - static_cast<int64_t>(t0 + (now - t0) / 2), rtt);
+            }
+        }
+        return true;
+    }
+    if (type == "chat") {
+        const std::string text = m.value("text", "");
+        if (text.empty() || text.size() > 4000) return true;
+        {
+            std::lock_guard lock(mutex_);
+            chat_.push_back({false, text, unixSeconds()});
+            if (chat_.size() > 500) chat_.erase(chat_.begin());
+            ++unread_;
+        }
+        services_.changed();
+        return true;
+    }
+    if (type == "clip") {
+        if (!effectivePermissions().clipboard || !clipboard_) return true;
+        input::ClipboardData d;
+        d.text = m.value("text", "");
+        if (d.text.size() > input::kMaxClipboardText) d.text.clear();
+        if (m.contains("png")) {
+            auto png = base64Decode(m.value("png", ""));
+            if (png && png->size() <= input::kMaxClipboardImage) d.png = std::move(*png);
+        }
+        if (!d.empty()) clipboard_->apply(std::move(d));
+        return true;
+    }
+    return false;
+}
+
+}  // namespace fd

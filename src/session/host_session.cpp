@@ -1,0 +1,505 @@
+#include "session/host_session.h"
+
+#include <algorithm>
+
+#include "core/log.h"
+#include "version.h"
+
+namespace fd {
+
+HostSession::HostSession(SessionServices& services, const std::string& peerId, Bytes peerKey,
+                         const std::string& sessionId)
+    : SessionBase(services, peerId, sessionId), peerKey_(std::move(peerKey)) {
+    stateSince_ = steadyMs();
+}
+
+HostSession::~HostSession() = default;
+
+Permissions HostSession::effectivePermissions() const {
+    // lock free: used from network, file and clipboard threads
+    return {true, inputAllowed_.load(), true, filesAllowed_.load(), clipboardAllowed_.load()};
+}
+
+HostSnapshot HostSession::snapshot() const {
+    HostSnapshot s;
+    std::shared_ptr<net::Peer> p = peer();
+    std::lock_guard lock(mutex_);
+    s.state = state_;
+    s.peerId = peerId_;
+    s.peerName = peerName_;
+    s.sas = transcript_.sas;
+    s.fingerprint = crypto::keyFingerprint(peerKey_);
+    s.codeVerified = authenticated_;
+    s.knownDevice = services_.config().findTrusted(base64Encode(peerKey_)).has_value();
+    s.permissions = permissions_;
+    s.activeSinceMs = activeSince_;
+    s.approvalDeadlineMs = state_ == HostState::AwaitingApproval ? stateSince_ + kApprovalSeconds * 1000 : 0;
+    s.interrupted = state_ == HostState::Active && (!p || !p->isOpen());
+    if (video_) s.video = video_->stats();
+    return s;
+}
+
+void HostSession::setState(HostState state) {
+    {
+        std::lock_guard lock(mutex_);
+        state_ = state;
+        stateSince_ = steadyMs();
+    }
+    services_.changed();
+}
+
+void HostSession::start(const Json& offer) {
+    net::PeerOptions options = services_.peerOptions();
+    options.offerer = false;
+    options.sessionId = sessionId_;
+    std::weak_ptr<HostSession> weak = self();
+    Executor* ex = &services_.executor();
+    net::Peer::Callbacks cb;
+    cb.signal = [weak, ex](const Json& body) {
+        ex->post([weak, body] {
+            if (auto s = weak.lock())
+                if (s->state_ != HostState::Ended) s->services_.sendSignal(s->peerId_, body);
+        });
+    };
+    cb.open = [weak, ex] {
+        ex->post([weak] {
+            auto s = weak.lock();
+            if (!s || s->state_ != HostState::Negotiating) return;
+            s->lastReceived_ = steadyMs();
+            s->setState(HostState::Authenticating);
+        });
+    };
+    cb.lost = [weak, ex](const std::string& why) {
+        ex->post([weak, why] {
+            auto s = weak.lock();
+            if (!s || s->state_ == HostState::Ended) return;
+            FD_INFO("incoming connection lost: {}", why);
+            s->end("lost", false);
+        });
+    };
+    cb.message = [weak, ex](net::Chan channel, rtc::message_variant&& data) {
+        auto s = weak.lock();
+        if (!s) return;
+        s->lastReceived_ = steadyMs();
+        if (channel == net::Chan::Control) {
+            if (auto text = std::get_if<std::string>(&data)) {
+                ex->post([weak, text = std::move(*text)] {
+                    auto s = weak.lock();
+                    if (!s || s->state_ == HostState::Ended) return;
+                    Json j = Json::parse(text, nullptr, false);
+                    if (!j.is_object()) return;
+                    try {
+                        s->onControl(j);
+                    } catch (const std::exception& e) {
+                        FD_WARN("bad message from viewer: {}", e.what());
+                    }
+                });
+            }
+        } else if (auto bin = std::get_if<rtc::binary>(&data)) {
+            auto bytes = reinterpret_cast<const uint8_t*>(bin->data());
+            if (channel == net::Chan::Input) {
+                s->onInput(bytes, bin->size());
+            } else if (channel == net::Chan::File) {
+                // the manager exists only after the owner accepted the session
+                if (auto files = s->transfers()) files->handleMessage(bytes, bin->size());
+            }
+        }
+    };
+    try {
+        auto p = net::Peer::create(options, std::move(cb));
+        setPeer(p);
+        p->handleSignal(offer);
+    } catch (const std::exception& e) {
+        FD_ERROR("cannot answer connection: {}", e.what());
+        end("error", false);
+        return;
+    }
+    tick();
+}
+
+void HostSession::handleSignal(const Json& body) {
+    if (body.value("k", "") == "bye") {
+        end("remote", true);  // the viewer cancelled or closed deliberately
+        return;
+    }
+    if (auto p = peer()) p->handleSignal(body);
+}
+
+void HostSession::tick() {
+    std::weak_ptr<HostSession> weak = self();
+    services_.executor().postDelayed(1000, [weak] {
+        auto s = weak.lock();
+        if (!s || s->state_ == HostState::Ended) return;
+        const uint64_t idle = steadyMs() - s->stateSince_;
+        if (s->state_ == HostState::Negotiating && idle > 30000) return s->end("timeout", false);
+        if (s->state_ == HostState::Authenticating && idle > 20000) return s->end("timeout", false);
+        if (s->state_ == HostState::AwaitingApproval && idle > kApprovalSeconds * 1000) return s->fail("timeout");
+        if (s->state_ == HostState::AwaitingApproval || s->state_ == HostState::Active) {
+            s->heartbeat();
+            if (steadyMs() - s->lastReceived_ > 12000) return s->end("lost", false);
+        }
+        s->services_.changed();
+        s->tick();
+    });
+}
+
+void HostSession::fail(const char* reason) {
+    send({{"t", "rejected"}, {"reason", reason}});
+    // give the message a moment to leave before tearing the connection down
+    std::weak_ptr<HostSession> weak = self();
+    failing_ = true;  // nothing else from this viewer is processed
+    setState(HostState::Authenticating);
+    services_.executor().postDelayed(300, [weak, r = std::string(reason)] {
+        if (auto s = weak.lock()) s->end(r, true);
+    });
+}
+
+void HostSession::onControl(const Json& m) {
+    const std::string type = m.value("t", "");
+    if (type == "bye") return end("remote", m.value("final", true));
+    if (failing_) return;
+    if (state_ == HostState::Authenticating) {
+        if (type == "hello") onHello(m);
+        else if (type == "reveal") onReveal(m);
+        else if (type == "pake2") onPake(m);
+        return;
+    }
+    if (state_ == HostState::AwaitingApproval) {
+        if (type == "ping" || type == "pong") handleCommon(type, m);
+        return;
+    }
+    if (state_ != HostState::Active) return;
+    if (handleCommon(type, m)) return;
+    if (type == "settings") {
+        applyStreamSettings(m);
+        if (video_) video_->update(stream_);
+        applyPermissions();
+    } else if (type == "keyframe") {
+        if (video_) video_->requestKeyFrame();
+    } else if (type == "loss") {
+        if (video_) video_->reportLoss();
+    }
+}
+
+void HostSession::onHello(const Json& m) {
+    if (!commit_.empty()) return;
+    if (m.value("v", 0) != FD_PROTOCOL_VERSION) return fail("version");
+    auto commit = base64Decode(m.value("commit", ""));
+    if (!commit || commit->size() != 32) return fail("protocol");
+    {
+        std::lock_guard lock(mutex_);
+        peerName_ = m.value("name", "").substr(0, 64);
+    }
+    commit_ = *commit;
+    nonce_ = crypto::randomBytes(32);
+    const Settings settings = services_.config().settings();
+    send({{"t", "hello_ack"},
+          {"v", FD_PROTOCOL_VERSION},
+          {"name", settings.deviceName},
+          {"nonce", base64Encode(nonce_)},
+          {"password", settings.unattendedEnabled && !settings.unattendedSecret.empty()}});
+}
+
+void HostSession::onReveal(const Json& m) {
+    if (commit_.empty() || !transcript_.sas.empty()) return;
+    auto theirs = base64Decode(m.value("nonce", ""));
+    auto p = peer();
+    if (!theirs || theirs->size() != 32 || !p) return fail("protocol");
+    // The viewer committed to its nonce before seeing ours, so neither side can steer the
+    // verification code.
+    const auto commitment = crypto::sha256(theirs->data(), theirs->size());
+    if (!crypto::constantTimeEqual(commitment.data(), commit_.data(), 32)) return fail("protocol");
+    const std::string local = p->localFingerprint(), remote = p->remoteFingerprint();
+    if (local.empty() || remote.empty()) return fail("protocol");
+    {
+        std::lock_guard lock(mutex_);
+        transcript_ = makeTranscript(services_.identity()->publicKey(), peerKey_, local, remote, nonce_, *theirs);
+    }
+    if (m.contains("settings") && m["settings"].is_object()) applyStreamSettings(m["settings"]);
+
+    const std::string method = m.value("method", "ask");
+    if (method == "code" || method == "password") {
+        method_ = method == "code" ? AuthMethod::Code : AuthMethod::Password;
+        const std::string secret =
+            method_ == AuthMethod::Code ? services_.temporaryCode() : services_.unattendedSecret();
+        if (secret.empty()) return fail(method_ == AuthMethod::Code ? "badcode" : "nopassword");
+        if (!services_.beginAuthAttempt()) return fail("locked");
+        attemptOpen_ = true;
+        pake_ = std::make_unique<crypto::Jpake>(false, secret);
+        auto r1 = base64Decode(m.value("r1", ""));
+        if (!r1 || !pake_->readRoundOne(*r1)) return fail("protocol");
+        const Bytes mine1 = pake_->writeRoundOne();
+        const Bytes mine2 = pake_->writeRoundTwo();
+        if (mine1.empty() || mine2.empty()) return fail("protocol");
+        send({{"t", "pake"}, {"r1", base64Encode(mine1)}, {"r2", base64Encode(mine2)}});
+        return;
+    }
+    if (method == "resume") {
+        auto grant = services_.findResume(peerKey_);
+        if (grant && m.value("mac", "") == confirmationMac(grant->token, "resume", transcript_)) {
+            method_ = AuthMethod::Resume;
+            authenticated_ = true;
+        }
+    }
+    decide();
+}
+
+void HostSession::onPake(const Json& m) {
+    if (!pake_ || authenticated_) return;
+    auto r2 = base64Decode(m.value("r2", ""));
+    Bytes key;
+    if (r2 && pake_->readRoundTwo(*r2)) key = pake_->deriveSecret();
+    const bool ok = !key.empty() && m.value("confirm", "") == confirmationMac(key, "viewer", transcript_);
+    pake_.reset();
+    attemptOpen_ = false;
+    services_.endAuthAttempt(ok, method_);
+    if (!ok) {
+        FD_WARN("failed password authentication from {}", peerId_);
+        return fail(method_ == AuthMethod::Code ? "badcode" : "badpassword");
+    }
+    authenticated_ = true;
+    send({{"t", "pake_ok"}, {"confirm", confirmationMac(key, "host", transcript_)}});
+    decide();
+}
+
+void HostSession::decide() {
+    const Settings settings = services_.config().settings();
+    const std::string key = base64Encode(peerKey_);
+    if (method_ == AuthMethod::Resume && authenticated_) {
+        auto grant = services_.findResume(peerKey_);
+        if (grant) return accept(grant->permissions);
+    }
+    // Devices the owner explicitly authorised (their signature was verified during setup).
+    if (settings.unattendedEnabled) {
+        if (auto trusted = services_.config().findTrusted(key)) {
+            services_.config().touchTrusted(key);
+            return accept(trusted->permissions);
+        }
+        if (method_ == AuthMethod::Password && authenticated_) return accept(settings.unattendedPermissions);
+    }
+    if (method_ == AuthMethod::Code && authenticated_ && settings.codeSkipsApproval)
+        return accept(settings.defaultPermissions);
+    send({{"t", "waiting"}});
+    setState(HostState::AwaitingApproval);
+}
+
+void HostSession::approve(const Permissions& permissions, bool allowUnattended) {
+    std::weak_ptr<HostSession> weak = self();
+    services_.executor().post([weak, permissions, allowUnattended] {
+        auto s = weak.lock();
+        if (!s || s->state_ != HostState::AwaitingApproval) return;
+        if (allowUnattended) {
+            TrustedEntry t;
+            t.publicKey = base64Encode(s->peerKey_);
+            t.id = s->peerId_;
+            t.name = s->peerName_;
+            t.permissions = permissions;
+            t.added = t.lastSeen = unixSeconds();
+            s->services_.config().trust(t);
+            s->services_.config().update([](Settings& c) { c.unattendedEnabled = true; });
+        }
+        s->accept(permissions);
+    });
+}
+
+void HostSession::reject() {
+    std::weak_ptr<HostSession> weak = self();
+    services_.executor().post([weak] {
+        auto s = weak.lock();
+        if (s && s->state_ == HostState::AwaitingApproval) s->fail("declined");
+    });
+}
+
+void HostSession::accept(const Permissions& permissions) {
+    {
+        std::lock_guard lock(mutex_);
+        permissions_ = permissions;
+        activeSince_ = steadyMs();
+    }
+    inputAllowed_ = permissions.control;
+    filesAllowed_ = permissions.files;
+    clipboardAllowed_ = permissions.clipboard;
+    ResumeGrant grant{crypto::randomBytes(32), permissions};
+    services_.grantResume(peerKey_, grant);
+    startServices(true);
+    bool hevc = false;
+    try {
+        hevc = !video::listHardwareEncoders(video::createDevice(), Codec::Hevc).empty();
+    } catch (const std::exception&) {
+    }
+    send({{"t", "accepted"},
+          {"perms", permissions.toJson()},
+          {"token", base64Encode(grant.token)},
+          {"name", services_.config().settings().deviceName},
+          {"hevc", hevc}});
+    setState(HostState::Active);
+    applyPermissions();
+    FD_INFO("remote session started with {}", peerId_);
+}
+
+void HostSession::applyStreamSettings(const Json& s) {
+    stream_.quality = static_cast<Quality>(std::clamp(s.value("quality", 0), 0, 3));
+    const int h = s.value("maxHeight", 0);
+    stream_.maxHeight = h <= 0 ? 0 : std::clamp(h, 360, 4320);
+    stream_.fps = s.value("fps", 60) <= 30 ? 30 : 60;
+    stream_.codec = s.value("codec", 0) == 1 ? Codec::Hevc : Codec::H264;
+    stream_.monitor = std::clamp(s.value("monitor", stream_.monitor), 0, 63);
+    wantAudio_ = s.value("audio", wantAudio_);
+    wantClipboard_ = s.value("clipboard", wantClipboard_);
+}
+
+void HostSession::startVideo() {
+    video::HostPipeline::Callbacks cb;
+    cb.frame = [this](const video::EncodedFrame& f, int width, int height, Codec codec, uint64_t captureUs) {
+        auto p = peer();
+        if (!p || f.data.size() > kMaxFrameBytes) return;
+        VideoChunkHeader h{};
+        h.magic = 'V';
+        h.flags = f.keyFrame ? kVideoKeyFrame : 0;
+        h.codec = static_cast<uint8_t>(codec);
+        h.frameId = ++frameId_;
+        h.frameBytes = static_cast<uint32_t>(f.data.size());
+        h.chunks = static_cast<uint16_t>((f.data.size() + kVideoChunkPayload - 1) / kVideoChunkPayload);
+        h.captureUs = captureUs;
+        h.width = static_cast<uint16_t>(width);
+        h.height = static_cast<uint16_t>(height);
+        for (uint16_t i = 0; i < h.chunks; ++i) {
+            h.chunk = i;
+            const size_t offset = static_cast<size_t>(i) * kVideoChunkPayload;
+            p->sendBinary(net::Chan::Video, &h, sizeof h, f.data.data() + offset,
+                          std::min(kVideoChunkPayload, f.data.size() - offset));
+        }
+    };
+    cb.cursor = [this](const video::CursorState& c, bool shape) {
+        Json m = {{"t", "cursor"}, {"visible", c.visible}, {"x", c.x}, {"y", c.y}};
+        if (shape && !c.pixels.empty()) {
+            m["w"] = c.width;
+            m["h"] = c.height;
+            m["hx"] = c.hotX;
+            m["hy"] = c.hotY;
+            m["pixels"] = base64Encode(c.pixels);
+        }
+        send(m);
+    };
+    cb.backlog = [this]() -> size_t {
+        auto p = peer();
+        return p ? p->buffered(net::Chan::Video) : 0;
+    };
+    cb.monitors = [this](const std::vector<video::MonitorInfo>& monitors, int current) {
+        Json list = Json::array();
+        for (const auto& m : monitors)
+            list.push_back({{"name", m.name}, {"w", m.width()}, {"h", m.height()}, {"primary", m.primary}});
+        if (current >= 0 && current < static_cast<int>(monitors.size())) injector_.setMonitor(monitors[current].rect);
+        send({{"t", "monitors"}, {"list", list}, {"current", current}});
+    };
+    cb.error = [this](const std::string&) { send({{"t", "video_error"}}); };
+    video_ = std::make_unique<video::HostPipeline>(stream_, std::move(cb));
+}
+
+void HostSession::applyPermissions() {
+    const Permissions p = permissions_;
+    inputAllowed_ = p.control;
+    filesAllowed_ = p.files;
+    clipboardAllowed_ = p.clipboard;
+    if (p.view && !video_) startVideo();
+    if (!p.view && video_) video_.reset();
+    if (p.audio && wantAudio_ && !audio_) {
+        audio_ = std::make_unique<audio::AudioSender>([this](const Bytes& packet) {
+            if (auto peer = this->peer()) peer->sendBinary(net::Chan::Audio, packet.data(), packet.size());
+        });
+    }
+    if ((!p.audio || !wantAudio_) && audio_) audio_.reset();
+    if (!p.control) injector_.releaseAll();
+    setClipboardSync(p.clipboard && wantClipboard_);
+    if (!p.files)
+        if (auto files = transfers()) files->abortAll("denied");
+}
+
+void HostSession::setPermissions(const Permissions& permissions) {
+    std::weak_ptr<HostSession> weak = self();
+    services_.executor().post([weak, permissions] {
+        auto s = weak.lock();
+        if (!s || s->state_ != HostState::Active) return;
+        {
+            std::lock_guard lock(s->mutex_);
+            s->permissions_ = permissions;
+        }
+        if (auto grant = s->services_.findResume(s->peerKey_)) {
+            grant->permissions = permissions;
+            s->services_.grantResume(s->peerKey_, *grant);
+        }
+        s->applyPermissions();
+        s->send({{"t", "perms"}, {"perms", permissions.toJson()}});
+        s->services_.changed();
+    });
+}
+
+void HostSession::onInput(const uint8_t* data, size_t size) {
+    if (!inputAllowed_ || size != sizeof(InputEvent)) return;
+    // a sane upper bound protects the desktop from input floods
+    const uint64_t now = steadyMs();
+    if (now - inputWindow_ >= 1000) {
+        inputWindow_ = now;
+        inputCount_ = 0;
+    }
+    InputEvent e;
+    memcpy(&e, data, sizeof e);
+    if (++inputCount_ > 2000 && e.type == static_cast<uint8_t>(InputType::MouseMove)) return;
+    injector_.apply(e);
+}
+
+void HostSession::disconnect() {
+    inputAllowed_ = false;  // stop input immediately, before the executor gets to it
+    filesAllowed_ = false;
+    clipboardAllowed_ = false;
+    std::weak_ptr<HostSession> weak = self();
+    services_.executor().post([weak] {
+        if (auto s = weak.lock()) {
+            if (s->state_ == HostState::AwaitingApproval) return s->fail("declined");
+            s->end("local", true);
+        }
+    });
+}
+
+void HostSession::end(const std::string& reason, bool revoke) {
+    if (state_ == HostState::Ended) return;
+    const bool wasActive = activeSince_ != 0;
+    inputAllowed_ = false;
+    filesAllowed_ = false;
+    clipboardAllowed_ = false;
+    if (reason == "local") send({{"t", "bye"}, {"reason", "closed"}});
+    if (attemptOpen_) {
+        attemptOpen_ = false;
+        services_.endAuthAttempt(false, method_);
+    }
+    audio_.reset();
+    std::unique_ptr<video::HostPipeline> video;
+    {
+        std::lock_guard lock(mutex_);
+        video = std::move(video_);
+        state_ = HostState::Ended;
+    }
+    video.reset();
+    injector_.releaseAll();
+    stopServices();
+    if (auto p = peer()) {
+        std::weak_ptr<net::Peer> wp = p;
+        // let the goodbye message flush, then close
+        services_.executor().postDelayed(reason == "local" ? 250 : 0, [wp] {
+            if (auto peer = wp.lock()) peer->close();
+        });
+        services_.retire(p);
+    }
+    if (revoke)
+        services_.revokeResume(peerKey_);
+    else if (wasActive)
+        services_.expireResumeLater(peerKey_);
+    if (wasActive) {
+        FD_INFO("remote session with {} ended ({})", peerId_, reason);
+        if (services_.config().settings().lockAfterSession && reason != "replaced") LockWorkStation();
+    }
+    services_.changed();
+    services_.sessionEnded(shared_from_this());
+}
+
+}  // namespace fd

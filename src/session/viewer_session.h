@@ -1,0 +1,115 @@
+// The controlling side: connects to a remote ID, authenticates, receives video and audio,
+// sends input and reconnects automatically if the network drops.
+#pragma once
+#include "audio/audio.h"
+#include "session/session.h"
+#include "video/capture.h"
+#include "video/receiver.h"
+
+namespace fd {
+
+enum class ViewerState { Connecting, Authenticating, WaitingApproval, Active, Reconnecting, Ended };
+
+struct ConnectRequest {
+    std::string id;
+    AuthMethod method = AuthMethod::Ask;  // Ask, Code or Password
+    std::string secret;
+    bool viewOnly = false;
+};
+
+struct StreamPreferences {
+    Quality quality = Quality::Auto;
+    int maxHeight = 0;
+    int fps = 60;
+    bool hevc = false;
+    int monitor = 0;
+    bool audio = true;
+    bool clipboard = true;
+};
+
+struct RemoteMonitor {
+    std::string name;
+    int width = 0, height = 0;
+    bool primary = false;
+};
+
+struct ViewerSnapshot {
+    ViewerState state = ViewerState::Connecting;
+    std::string endReason;
+    std::string peerId, peerName, sas, fingerprint;
+    Permissions permissions{false, false, false, false, false};
+    bool viewOnly = false;
+    bool hostSupportsHevc = false;
+    bool videoError = false;
+    std::vector<RemoteMonitor> monitors;
+    StreamPreferences preferences;
+    uint64_t activeSinceMs = 0;
+};
+
+class ViewerSession : public SessionBase {
+public:
+    ViewerSession(SessionServices& services, ConnectRequest request, const std::string& sessionId);
+    ~ViewerSession() override;
+
+    void start();  // executor
+    void handleSignal(const Bytes& publicKey, const Json& body);  // executor
+    void undeliverable();                                          // executor
+    void disconnect();                                             // any thread
+    void end(const std::string& reason);                           // executor
+
+    ViewerSnapshot snapshot() const;
+    video::CursorState cursor() const;
+    video::VideoReceiver& receiver() { return *receiver_; }
+
+    // any thread
+    void setPreferences(const StreamPreferences& preferences);
+    void setViewOnly(bool viewOnly);
+    bool canControl() const;
+    void sendInput(const InputEvent& event);
+    void requestKeyFrame() { send({{"t", "keyframe"}}); }
+
+    // Set by the window showing this session; invoked on network threads.
+    void setCursorListener(std::function<void()> listener);
+
+protected:
+    Permissions effectivePermissions() const override;
+    void onPong(int64_t offsetUs, int rttMs) override { receiver_->setClockOffset(offsetUs); }
+
+private:
+    std::shared_ptr<ViewerSession> self() { return std::static_pointer_cast<ViewerSession>(shared_from_this()); }
+    void openPeer();
+    void onControl(const Json& message);
+    void onOpen();
+    void onHelloAck(const Json& message);
+    void onAccepted(const Json& message);
+    void onCursor(const Json& message);
+    void connectionLost(const std::string& why);
+    void scheduleRetry();
+    void tick();
+    void setState(ViewerState state);
+    Json settingsJson() const;
+    void applyLocalServices();
+
+    ConnectRequest request_;
+    std::unique_ptr<video::VideoReceiver> receiver_;
+    std::shared_ptr<audio::AudioPlayer> player_;
+    ViewerState state_ = ViewerState::Connecting;
+    std::string endReason_, peerName_;
+    Bytes peerKey_, nonce_, token_;
+    Transcript transcript_;
+    std::unique_ptr<crypto::Jpake> pake_;
+    Bytes pakeKey_;
+    bool pakeVerified_ = false;
+    AuthMethod used_ = AuthMethod::Ask;
+    Permissions granted_{false, false, false, false, false};
+    StreamPreferences preferences_;
+    std::vector<RemoteMonitor> monitors_;
+    bool hevcHost_ = false, videoError_ = false;
+    uint64_t stateSince_ = 0, activeSince_ = 0, reconnectStarted_ = 0;
+    unsigned attempt_ = 0;
+    std::atomic<uint64_t> epoch_{0};
+    video::CursorState cursor_;
+    std::function<void()> cursorListener_;
+};
+
+}  // namespace fd
