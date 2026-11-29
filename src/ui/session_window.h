@@ -1,6 +1,7 @@
 // The window showing a remote computer: GPU rendered video, the collapsible toolbar,
 // side panels and the forwarding of mouse and keyboard.
 #pragma once
+#include "input/keyboard.h"
 #include "session/viewer_session.h"
 #include "ui/panels.h"
 #include "video/convert.h"
@@ -67,7 +68,8 @@ private:
     uint64_t seenShape_ = 0;  // last pointer state that required a redraw
     bool seenVisible_ = false;
     HHOOK hook_ = nullptr;
-    std::set<DWORD> heldKeys_;
+    input::KeyboardSender keyboard_;
+    bool physicalKeys_ = false;  // copy of the preference, read from the keyboard hook
     std::wstring toast_;
     uint64_t toastUntil_ = 0;
     std::wstring title_;

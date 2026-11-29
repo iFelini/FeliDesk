@@ -63,6 +63,7 @@ struct Settings {
     bool preferHevc = false;
     bool playAudio = true;
     bool syncClipboard = true;
+    bool physicalKeys = false;  // send key positions even if the two layouts differ
 
     std::string downloadDir;
     std::string sharedFolder;  // what the "shared folder" permission opens; empty = none

@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.2.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.2.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.3.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.3.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -113,7 +113,7 @@ controllato, come chi vi è seduto davanti. FeliDesk non lo impedisce.
 | Chat | Messaggi |
 | Cartella | Trasferimento file |
 | Fotocamera | Salva una schermata in *Immagini\FeliDesk* |
-| Tastiera | Invia Windows, Alt+Tab, Gestione attività, Win+D, Win+R, Alt+F4 |
+| Tastiera | Modo della tastiera; invia Windows, Alt+Tab, Gestione attività, Win+D, Win+R, Alt+F4 |
 | Grafico | Statistiche reali: risoluzione, fps, bitrate, latenza, ping, percorso (diretto o relay) |
 | Cornice | Schermo intero (anche **Ctrl+Alt+Invio**) |
 | Freccia su | Nasconde la barra |
@@ -127,6 +127,21 @@ versione 1.1.0.
 
 Quando controlli il PC remoto, anche il tasto Windows e Alt+Tab vengono inviati al remoto.
 **Ctrl+Alt+Canc** non può essere inviato.
+
+### Layout di tastiera diversi
+
+Non serve installare né cambiare nulla. FeliDesk confronta il tuo layout con quello in uso sul PC
+controllato (nel menu **Tastiera** della barra leggi quale caso vale):
+
+- **stesso layout:** i tasti arrivano come tasti;
+- **layout diversi** (*Automatica*): sul PC controllato compaiono **i caratteri che scrivi tu**,
+  accenti, AltGr e Blocco maiuscole compresi. Le scorciatoie (Ctrl+C, Ctrl+Z…) e i tasti speciali
+  (Invio, frecce, F1…) restano tasti.
+
+Scegli **Tasti fisici** se un gioco o un programma non reagisce: ogni tasto viene letto con il
+layout dell'altro PC. Limiti: con layout diversi i programmi che leggono la posizione dei tasti
+(molti giochi) non vedono le lettere in modo *Automatica*; gli editor per cinese, giapponese e
+coreano non sono supportati. Serve la versione 1.3.0 su entrambi i PC.
 
 ## 5. File
 

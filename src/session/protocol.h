@@ -29,7 +29,9 @@ struct AudioPacketHeader {
     uint32_t sequence;
 };
 
-enum class InputType : uint8_t { MouseMove = 1, MouseButton = 2, Wheel = 3, Key = 4, ReleaseAll = 5 };
+// Text carries one UTF-16 unit in `data`, to be typed as a character whatever the layout
+// (see input/keyboard.h). A host that supports it reports its layout: "layout" messages.
+enum class InputType : uint8_t { MouseMove = 1, MouseButton = 2, Wheel = 3, Key = 4, ReleaseAll = 5, Text = 6 };
 
 // Pointer movements with no button held may travel on the separate "motion" channel,
 // unordered and never retransmitted, so that a lost packet cannot delay the input that

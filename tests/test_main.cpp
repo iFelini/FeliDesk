@@ -33,6 +33,7 @@
 #include "input/clipboard.h"
 #include "files/share.h"
 #include "input/injector.h"
+#include "input/keyboard.h"
 #include "input/remote_guard.h"
 #include "session/engine.h"
 #include "video/convert.h"
@@ -1192,6 +1193,20 @@ void testInputLive() {
         }
         pump(300);
         CHECK(typed == L"feli" || typed == L"FELI");
+        // characters of other layouts arrive as written, whatever layout is in use here
+        typed.clear();
+        const std::wstring foreign = L"жßñΩ€@\U0001F600";
+        for (wchar_t unit : foreign) {
+            InputEvent t{};
+            t.type = static_cast<uint8_t>(InputType::Text);
+            t.flags = kInputDown;
+            t.data = static_cast<int16_t>(unit);
+            send(t);
+        }
+        pump(500);
+        std::printf("    %zu of %zu characters of other layouts typed correctly\n",
+                    typed == foreign ? foreign.size() : 0, foreign.size());
+        CHECK(typed == foreign);
     } else {
         std::printf("    keyboard check skipped: the test window could not take the focus\n");
     }
@@ -1275,7 +1290,7 @@ void testRemotePolicy() {
           "net.mode#1", "setup.host", "setup.use", "general.autostart", "general.tray", "general.folder",
           "general.name", "about.logs", "req.accept", "req.reject", "req.control", "req.trust", "ind.p.control",
           "ind.p.files", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
-          "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
+          "popup.keyboard", "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
           "attach.3.open", "sec.share.choose", "sec.default.shared", "req.shared", "ind.p.shared", "something.new"})
         CHECK(!ui::remoteMayUse(id));
 }
@@ -1458,6 +1473,8 @@ void testSharedFolderAndChat() {
     REQUIRE(session != nullptr);
     REQUIRE(waitState(session, ViewerState::Active));
     CHECK(session->snapshot().permissions.shared && !session->snapshot().permissions.files);
+    // the controlled computer reports its keyboard layout
+    if (input::foregroundLayout()) CHECK(waitFor([&] { return session->hostLayout() != 0; }, 3000));
     REQUIRE(waitFor([&] { return session->transfers() != nullptr; }, 3000));
     auto manager = session->transfers();
     const fs::path got = tempRoot() / L"share" / L"viewer-downloads";
@@ -1664,6 +1681,152 @@ void testChatView() {
     CHECK(waitNoHost(*pair->host));
 }
 
+// ---------------------------------------------------------------- automatic keyboard
+
+void testKeyboard() {
+    using input::KeyResult;
+    // an invented layout: the key "Q" writes ж, Shift Ж, AltGr @; the key "E" is a dead
+    // accent that combines with "A"; nothing is loaded or changed on this computer
+    static bool accent;
+    accent = false;
+    const input::CharMap map = [](DWORD vk, DWORD, bool shift, bool altGr, bool caps, wchar_t* out, int) {
+        if (vk == 'Q') {
+            out[0] = altGr ? L'@' : (shift != caps) ? L'Ж' : L'ж';
+            return 1;
+        }
+        if (vk == 'E') {
+            accent = true;
+            return -1;
+        }
+        if (vk == 'A') {
+            out[0] = accent ? L'á' : L'a';
+            accent = false;
+            return 1;
+        }
+        if (vk == 'U') {  // a character outside the basic plane
+            out[0] = 0xD83D;
+            out[1] = 0xDE00;
+            return 2;
+        }
+        if (vk == VK_RETURN) {
+            out[0] = L'\r';
+            return 1;
+        }
+        return 0;
+    };
+    input::KeyboardSender sender;
+    auto press = [&](DWORD vk, bool down, bool characters = true, DWORD scan = 0, bool caps = false) {
+        input::LocalKey k;
+        k.vk = vk;
+        k.scan = scan ? scan : 0x10;
+        k.down = down;
+        k.capsLock = caps;
+        return sender.key(k, map, characters);
+    };
+    auto isText = [](const InputEvent& e, wchar_t c) {
+        return e.type == static_cast<uint8_t>(InputType::Text) && static_cast<uint16_t>(e.data) == c;
+    };
+    auto isKey = [](const InputEvent& e, DWORD vk, bool down) {
+        return e.type == static_cast<uint8_t>(InputType::Key) && e.vk == vk && !!(e.flags & kInputDown) == down;
+    };
+    // a character, then its release which needs nothing
+    KeyResult r = press('Q', true);
+    CHECK(r.consume && r.events.size() == 1 && isText(r.events[0], L'ж'));
+    r = press('Q', false);
+    CHECK(r.consume && r.events.empty());
+    r = press('Q', true, true, 0, true);
+    CHECK(r.events.size() == 1 && isText(r.events[0], L'Ж'));
+    press('Q', false);
+    // Shift travels as a key and also chooses the character
+    r = press(VK_LSHIFT, true);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], VK_LSHIFT, true));
+    r = press('Q', true);
+    CHECK(r.events.size() == 1 && isText(r.events[0], L'Ж'));
+    press('Q', false);
+    r = press(VK_LSHIFT, false);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], VK_LSHIFT, false));
+    // AltGr never reaches the other computer when it only chooses a character
+    CHECK(press(VK_LCONTROL, true, true, 0x21D).events.empty());
+    CHECK(press(VK_RMENU, true).events.empty());
+    r = press('Q', true);
+    CHECK(r.events.size() == 1 && isText(r.events[0], L'@'));
+    press('Q', false);
+    CHECK(press(VK_LCONTROL, false, true, 0x21D).events.empty());
+    CHECK(press(VK_RMENU, false).events.empty());
+    CHECK(!sender.holding());
+    // ...but it does when a key without a character follows
+    press(VK_LCONTROL, true, true, 0x21D);
+    press(VK_RMENU, true);
+    r = press(VK_LEFT, true);
+    CHECK(r.events.size() == 2 && isKey(r.events[0], VK_RMENU, true) && isKey(r.events[1], VK_LEFT, true));
+    press(VK_LEFT, false);
+    press(VK_LCONTROL, false, true, 0x21D);
+    r = press(VK_RMENU, false);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], VK_RMENU, false));
+    // dead key, then the composed letter
+    CHECK(press('E', true).events.empty());
+    CHECK(press('E', false).consume);
+    r = press('A', true);
+    CHECK(r.events.size() == 1 && isText(r.events[0], L'á'));
+    press('A', false);
+    r = press('U', true);
+    CHECK(r.events.size() == 2 && isText(r.events[0], 0xD83D) && isText(r.events[1], 0xDE00));
+    press('U', false);
+    // special keys stay keys, with their scan code
+    r = press(VK_RETURN, true, true, 0x1C);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], VK_RETURN, true) && r.events[0].scan == 0x1C);
+    r = press(VK_RETURN, false, true, 0x1C);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], VK_RETURN, false));
+    // a shortcut is sent by meaning, not by position
+    press(VK_LCONTROL, true, true, 0x1D);
+    r = press('Q', true);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], 'Q', true) && r.events[0].scan == 0);
+    r = press('Q', false);
+    CHECK(r.events.size() == 1 && isKey(r.events[0], 'Q', false) && r.events[0].scan == 0);
+    press(VK_LCONTROL, false, true, 0x1D);
+    // lock keys stay local while characters are being typed here
+    CHECK(!press(VK_CAPITAL, true).consume && !press(VK_CAPITAL, false).consume);
+    // a release of something pressed before is left to this computer
+    CHECK(!press('Z', false).consume);
+    // same layout (or physical mode): every key as it is, Caps Lock included
+    for (DWORD vk : {static_cast<DWORD>('Q'), static_cast<DWORD>(VK_CAPITAL)}) {
+        r = press(vk, true, false, 0x10);
+        CHECK(r.consume && r.events.size() == 1 && isKey(r.events[0], vk, true) && r.events[0].scan == 0x10);
+        r = press(vk, false, false, 0x10);
+        CHECK(r.events.size() == 1 && isKey(r.events[0], vk, false));
+    }
+    CHECK(!sender.holding());
+
+    // the controlled side types characters whatever its layout; captured, not injected
+    std::vector<INPUT> typed;
+    {
+        input::InputInjector injector([&](INPUT* e, UINT n) { typed.insert(typed.end(), e, e + n); });
+        InputEvent e{};
+        e.type = static_cast<uint8_t>(InputType::Text);
+        e.flags = kInputDown;
+        for (wchar_t c : {L'ж', static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDE00), L'\r'}) {
+            e.data = static_cast<int16_t>(c);
+            injector.apply(e);
+        }
+    }
+    REQUIRE(typed.size() == 6);  // one character, one pair, and no control codes
+    CHECK(typed[0].ki.wScan == L'ж' && typed[0].ki.dwFlags == KEYEVENTF_UNICODE);
+    CHECK(typed[1].ki.dwFlags == (KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+    CHECK(typed[2].ki.wScan == 0xD83D && typed[3].ki.wScan == 0xDE00 && typed[3].ki.dwFlags == KEYEVENTF_UNICODE);
+    CHECK(typed[4].ki.wScan == 0xD83D && (typed[5].ki.dwFlags & KEYEVENTF_KEYUP));
+    CHECK(typed[0].ki.dwExtraInfo == input::kInjectedTag);
+
+    // the real layout in use here, read without touching the keyboard state
+    const HKL layout = GetKeyboardLayout(0);
+    const auto real = input::layoutCharMap(layout, false);
+    wchar_t out[8] = {};
+    const DWORD scan = MapVirtualKeyExW('A', MAPVK_VK_TO_VSC, layout);
+    const int n = real('A', scan, false, false, false, out, 8);
+    std::printf("    layout %08x writes U+%04X for the A key\n", input::layoutId(layout),
+                static_cast<unsigned>(out[0]));
+    CHECK(n == 1 && out[0] != 0);
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -1754,6 +1917,7 @@ int wmain(int argc, wchar_t** argv) {
         {"paths-urls", testPaths},
         {"config", testConfig},
         {"input-mapping", testInputMapping},
+        {"keyboard", testKeyboard},
         {"png", testImage},
         {"video-codec", testCodec},
         {"audio", testAudio},

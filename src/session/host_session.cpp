@@ -4,6 +4,7 @@
 
 #include "core/log.h"
 #include "files/share.h"
+#include "input/keyboard.h"
 #include "version.h"
 
 namespace fd {
@@ -140,6 +141,7 @@ void HostSession::tick() {
         if (s->state_ == HostState::Negotiating && idle > 30000) return s->end("timeout", false);
         if (s->state_ == HostState::Authenticating && idle > 20000) return s->end("timeout", false);
         if (s->state_ == HostState::AwaitingApproval && idle > kApprovalSeconds * 1000) return s->fail("timeout");
+        if (s->state_ == HostState::Active) s->reportLayout();
         if (s->state_ == HostState::AwaitingApproval || s->state_ == HostState::Active) {
             s->heartbeat();
             if (steadyMs() - s->lastReceived_ > 12000) return s->end("lost", false);
@@ -340,7 +342,8 @@ void HostSession::accept(const Permissions& permissions) {
           {"token", base64Encode(grant.token)},
           {"name", services_.config().settings().deviceName},
           {"hevc", hevc},
-          {"motion", true}});
+          {"motion", true},
+          {"layout", layout_ = input::foregroundLayout()}});
     setState(HostState::Active);
     applyPermissions();
     FD_INFO("remote session started with {}", peerId_);
@@ -351,6 +354,14 @@ Permissions HostSession::announced(Permissions p) const {
     Config& config = services_.config();
     p.shared = p.shared && files::shareableFolder(config.sharedFolder(), config.directory());
     return p;
+}
+
+// Tells the viewer when the keyboard layout in use here changes.
+void HostSession::reportLayout() {
+    const uint32_t now = input::foregroundLayout();
+    if (!now || now == layout_) return;
+    layout_ = now;
+    send({{"t", "layout"}, {"id", now}});
 }
 
 void HostSession::applyStreamSettings(const Json& s) {

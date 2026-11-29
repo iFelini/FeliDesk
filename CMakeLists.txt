@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.2.0 LANGUAGES C CXX RC)
+project(FeliDesk VERSION 1.3.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "FeliDesk targets Windows x64 and is built with MSVC.")

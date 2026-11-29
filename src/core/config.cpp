@@ -117,6 +117,7 @@ void Config::load() {
     read(s, "preferHevc", c.preferHevc);
     read(s, "playAudio", c.playAudio);
     read(s, "syncClipboard", c.syncClipboard);
+    read(s, "physicalKeys", c.physicalKeys);
     read(s, "downloadDir", c.downloadDir);
     read(s, "sharedFolder", c.sharedFolder);
     read(s, "startWithWindows", c.startWithWindows);
@@ -184,6 +185,7 @@ void Config::save() {
                             {"preferHevc", c.preferHevc},
                             {"playAudio", c.playAudio},
                             {"syncClipboard", c.syncClipboard},
+                            {"physicalKeys", c.physicalKeys},
                             {"downloadDir", c.downloadDir},
                             {"sharedFolder", c.sharedFolder},
                             {"startWithWindows", c.startWithWindows},

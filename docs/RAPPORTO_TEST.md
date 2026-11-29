@@ -1,4 +1,27 @@
-# FeliDesk 1.2.0 – rapporto dei test
+# FeliDesk 1.3.0 – rapporto dei test
+
+Data: 29 novembre 2026, un solo computer. **La 1.3.0 non è ancora stata provata tra due PC.**
+
+## Novità
+Tastiera automatica: con layout diversi il PC controllato riceve i caratteri scritti da chi controlla.
+
+## Esito: 24 test, 848 controlli, 0 errori
+
+Comprendono tutte le prove precedenti, anche quelle con mouse e finestre (input-live, remote-window,
+sessioni complete, appunti, chat disegnata fuori dallo schermo).
+
+| Test | Cosa verifica |
+|---|---|
+| keyboard (36 controlli) | con un layout inventato: caratteri, Maiusc, AltGr non inoltrato, tasti morti, caratteri doppi (emoji), tasti speciali, scorciatoie per significato, Blocco maiuscole, modo a tasti fisici; eventi generati dal lato controllato (catturati) |
+| input-live | oltre a mouse e tasti: cirillico, greco, ß, ñ, € ed emoji inviati in una sessione reale e scritti correttamente in una finestra, con layout italiano in uso |
+
+Non verificati: la cattura da una tastiera fisica con **due layout realmente diversi** (sul PC è
+disponibile un solo layout, e nessuno è stato aggiunto), i tasti morti di un layout reale, il menu
+Tastiera visto a schermo, STUN pubblico, prestazioni, compatibilità con versioni precedenti.
+
+---
+
+# Rapporto della versione 1.2.0
 
 Data: 29 novembre 2026, un solo computer. **La 1.2.0 non è ancora stata provata tra due PC.**
 

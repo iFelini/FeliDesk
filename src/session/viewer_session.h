@@ -66,6 +66,8 @@ public:
     void setViewOnly(bool viewOnly);
     bool canControl() const;
     void sendInput(const InputEvent& event);
+    // Layout in use on the remote computer; 0 if unknown (older versions never say).
+    uint32_t hostLayout() const { return hostLayout_; }
     void requestKeyFrame() { send({{"t", "keyframe"}}); }
 
     // Set by the window showing this session; invoked on network threads.
@@ -107,6 +109,7 @@ private:
     bool hevcHost_ = false, videoError_ = false;
     // input routing: see InputEvent in protocol.h
     std::atomic<bool> hostMotion_{false};
+    std::atomic<uint32_t> hostLayout_{0};
     std::atomic<unsigned> buttonsHeld_{0};
     std::atomic<uint16_t> motionSequence_{0};
     uint64_t stateSince_ = 0, activeSince_ = 0, reconnectStarted_ = 0;

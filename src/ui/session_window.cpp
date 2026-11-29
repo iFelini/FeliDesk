@@ -44,6 +44,7 @@ void SessionWindow::open() {
     o.minWidth = 720;
     o.minHeight = 480;
     create(o);
+    physicalKeys_ = App::get().engine().config().settings().physicalKeys;
     DragAcceptFiles(hwnd_, TRUE);
     attachOutput();
     HWND h = hwnd_;
@@ -311,7 +312,7 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
     float w = 340, h = 0;
     if (popup_ == Popup::Monitors) h = 24 + s.monitors.size() * 48.0f;
     if (popup_ == Popup::Quality) w = 420, h = s.hostSupportsHevc ? 290.0f : 238.0f;
-    if (popup_ == Popup::Keys) h = 354;
+    if (popup_ == Popup::Keys) h = 380;  // fits the smallest window
     const Rect box{std::max(8.0f, areaW / 2 - w / 2), 70, w, h};
     chrome_.push_back(box);
     // The popup is drawn on top of everything below it and takes the mouse exclusively.
@@ -379,9 +380,29 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
             {L"Esegui  (Win+R)", L"Run  (Win+R)", {VK_LWIN, 'R'}},
             {L"Chiudi finestra  (Alt+F4)", L"Close window  (Alt+F4)", {VK_LMENU, VK_F4}},
         };
+        c.text(tr(L"Tastiera", L"Keyboard"), in.takeTop(18, 4), {12, Weight::Light, kTextDim});
+        const int mode = ui.segmented("popup.keyboard", in.takeTop(36, 4),
+                                      {tr(L"Automatica", L"Automatic"), tr(L"Tasti fisici", L"Physical keys")},
+                                      physicalKeys_ ? 1 : 0);
+        if (mode != (physicalKeys_ ? 1 : 0)) {
+            releaseRemoteInput();
+            physicalKeys_ = mode == 1;
+            App::get().engine().config().update([&](Settings& v) { v.physicalKeys = physicalKeys_; });
+            invalidate();
+        }
+        const uint32_t theirs = session_->hostLayout();
+        const bool differ = theirs && theirs != input::layoutId(GetKeyboardLayout(0));
+        c.text(physicalKeys_ ? tr(L"Ogni tasto è letto con il layout dell'altro PC (utile nei giochi).",
+                                  L"Each key is read with the other PC's layout (useful in games).")
+               : !theirs     ? tr(L"L'altro PC non comunica il suo layout: invio i tasti.",
+                                  L"The other PC does not report its layout: sending keys.")
+               : differ      ? tr(L"Layout diversi: l'altro PC riceve i caratteri che scrivi tu.",
+                                  L"Different layouts: the other PC gets the characters you type.")
+                             : tr(L"Stesso layout sui due PC.", L"Same layout on both PCs."),
+               in.takeTop(30, 6), {11.5f, Weight::Light, kTextDim, Align::Center, Align::Center, true});
         int i = 0;
         for (const auto& combo : combos)
-            if (ui.button("popup.key" + std::to_string(i++), in.takeTop(38, 6), tr(combo.it, combo.en),
+            if (ui.button("popup.key" + std::to_string(i++), in.takeTop(32, 4), tr(combo.it, combo.en),
                           ButtonKind::Ghost)) {
                 sendKeys(combo.keys);
                 popup_ = Popup::None;
@@ -605,13 +626,13 @@ void SessionWindow::sendKeys(const std::vector<UINT>& keys) {
 }
 
 void SessionWindow::releaseRemoteInput() {
-    if (buttonsDown_ || !heldKeys_.empty()) {
+    if (buttonsDown_ || keyboard_.holding()) {
         InputEvent e{};
         e.type = static_cast<uint8_t>(InputType::ReleaseAll);
         session_->sendInput(e);
     }
     buttonsDown_ = 0;
-    heldKeys_.clear();
+    keyboard_.reset();
 }
 
 bool SessionWindow::overChrome(float x, float y) const {
@@ -709,7 +730,8 @@ LRESULT CALLBACK SessionWindow::keyboardProc(int code, WPARAM w, LPARAM l) {
 // Runs inside the system keyboard hook: must stay fast.
 bool SessionWindow::onRemoteKey(const KBDLLHOOKSTRUCT& key, bool down) {
     if (!hwnd_ || GetForegroundWindow() != hwnd_) return false;
-    const bool ctrl = GetAsyncKeyState(VK_CONTROL) < 0, alt = (key.flags & LLKHF_ALTDOWN) != 0;
+    const bool ctrl = keyboard_.controlHeld() || GetAsyncKeyState(VK_CONTROL) < 0;
+    const bool alt = (key.flags & LLKHF_ALTDOWN) != 0 || keyboard_.altHeld();
     if (key.vkCode == VK_RETURN && ctrl && alt) {
         if (down) PostMessageW(hwnd_, kFullscreenKey, 0, 0);
         return true;
@@ -717,20 +739,20 @@ bool SessionWindow::onRemoteKey(const KBDLLHOOKSTRUCT& key, bool down) {
     // typing in the chat or in a popup stays local
     if (ui_.textFocused() || popup_ != Popup::None || !session_->canControl()) return false;
     if (key.vkCode == VK_F12 && ctrl && alt) return false;  // local emergency hotkey
-    InputEvent e{};
-    e.type = static_cast<uint8_t>(InputType::Key);
-    e.scan = static_cast<uint16_t>(key.scanCode & 0xFF);
-    e.vk = static_cast<uint16_t>(key.vkCode);
-    e.flags = (down ? kInputDown : 0) | ((key.flags & LLKHF_EXTENDED) ? kInputExtended : 0);
-    // Pause and a few others have no usable scan code: send the virtual key instead
-    if (key.vkCode == VK_PAUSE) e.scan = 0;
-    const DWORD id = key.vkCode;
-    if (down)
-        heldKeys_.insert(id);
-    else if (!heldKeys_.erase(id))
-        return false;  // pressed before the window had the focus: let Windows see the release
-    session_->sendInput(e);
-    return true;
+    const HKL mine = GetKeyboardLayout(0);
+    const uint32_t theirs = session_->hostLayout();
+    // with the same layout keys stay keys, exactly as typed
+    const bool characters = !physicalKeys_ && theirs && theirs != input::layoutId(mine);
+    input::LocalKey k;
+    k.vk = key.vkCode;
+    k.scan = key.scanCode;
+    k.extended = (key.flags & LLKHF_EXTENDED) != 0;
+    k.down = down;
+    k.capsLock = (GetKeyState(VK_CAPITAL) & 1) != 0;
+    k.shift = GetAsyncKeyState(VK_SHIFT) < 0;
+    const input::KeyResult result = keyboard_.key(k, input::layoutCharMap(mine), characters);
+    for (const InputEvent& e : result.events) session_->sendInput(e);
+    return result.consume;
 }
 
 HCURSOR SessionWindow::remoteCursor(const video::CursorState& cursor) {

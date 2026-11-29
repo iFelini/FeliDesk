@@ -1,5 +1,6 @@
 // Applies remote mouse and keyboard events with the official SendInput API.
 #pragma once
+#include <functional>
 #include <mutex>
 #include <set>
 
@@ -15,6 +16,9 @@ inline constexpr ULONG_PTR kInjectedTag = 0x46454C49;  // "FELI"
 
 class InputInjector {
 public:
+    // Where the events go; SendInput unless a test replaces it.
+    using Sink = std::function<void(INPUT*, UINT)>;
+    explicit InputInjector(Sink sink = {}) : sink_(std::move(sink)) {}
     ~InputInjector() { releaseAll(); }
     void setMonitor(const RECT& desktopRect);
     void apply(const InputEvent& event);
@@ -26,6 +30,13 @@ public:
 
 private:
     void move(uint16_t x, uint16_t y);
+    void emit(INPUT* events, UINT count);
+    void mouse(DWORD flags, DWORD data = 0, LONG dx = 0, LONG dy = 0);
+    void keyboard(uint16_t scan, uint16_t vk, bool extended, bool down);
+    void button(int index, bool down);
+    void type(wchar_t unit);
+    Sink sink_;
+    wchar_t pendingSurrogate_ = 0;  // first half of a character outside the basic plane
     mutable std::mutex mutex_;
     RECT rect_{0, 0, 1, 1};
     std::set<uint32_t> keys_;  // scan | extended << 16 | vk << 17

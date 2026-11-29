@@ -310,6 +310,9 @@ void ViewerSession::onControl(const Json& m) {
         }
         applyLocalServices();
         services_.changed();
+    } else if (type == "layout") {
+        hostLayout_ = m.value("id", 0u);
+        services_.changed();
     } else if (type == "video_error") {
         {
             std::lock_guard lock(mutex_);
@@ -330,6 +333,7 @@ void ViewerSession::onAccepted(const Json& m) {
         hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
         if (token && token->size() == 32) token_ = *token;
         hostMotion_ = m.value("motion", false);
+        hostLayout_ = m.value("layout", 0u);
         videoError_ = false;
         if (!reconnect) activeSince_ = steadyMs();
     }
