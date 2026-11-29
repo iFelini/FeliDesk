@@ -11,6 +11,7 @@
 // payload (ids match installer/setup.cpp)
 301 RCDATA "@CMAKE_BINARY_DIR@/bin/FeliDesk.exe"
 302 RCDATA "@CMAKE_BINARY_DIR@/bin/FeliDeskServer.exe"
+303 RCDATA "@CMAKE_SOURCE_DIR@/resources/felidesk.ico"
 310 RCDATA "@CMAKE_SOURCE_DIR@/docs/GUIDA.md"
 311 RCDATA "@CMAKE_SOURCE_DIR@/docs/SERVER.md"
 312 RCDATA "@CMAKE_SOURCE_DIR@/docs/SICUREZZA.md"

@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "ui/app_icon.h"
+#include "ui/shortcuts.h"
 #include "ui/strings.h"
 #include "ui/window.h"
 #include "version.h"
@@ -31,9 +32,13 @@ struct PayloadFile {
     const wchar_t* path;
 };
 
+// named after the version: Windows remembers pictures by file name
+constexpr wchar_t kIconFile[] = L"felidesk-" FD_VERSION_WSTRING L".ico";
+
 const PayloadFile kFiles[] = {
     {301, L"FeliDesk.exe"},
     {302, L"FeliDeskServer.exe"},
+    {303, kIconFile},
     {310, L"docs\\GUIDA.md"},
     {311, L"docs\\SERVER.md"},
     {312, L"docs\\SICUREZZA.md"},
@@ -109,22 +114,39 @@ void closeRunning(const fs::path& folder) {
     }
 }
 
-bool createShortcut(const fs::path& link, const fs::path& target) {
-    ComPtr<IShellLinkW> shell;
-    ComPtr<IPersistFile> file;
-    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell))) ||
-        FAILED(shell->SetPath(target.c_str())) ||
-        FAILED(shell->SetWorkingDirectory(target.parent_path().c_str())) ||
-        FAILED(shell->SetDescription(L"FeliDesk")) || FAILED(shell->SetIconLocation(target.c_str(), 0)))
-        return false;
-    // same identity as the running program: one taskbar button, one name in notifications
-    ComPtr<IPropertyStore> properties;
-    PROPVARIANT id;
-    if (SUCCEEDED(shell.As(&properties)) && SUCCEEDED(InitPropVariantFromString(ui::kAppUserModelId, &id))) {
-        if (SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID, id))) properties->Commit();
-        PropVariantClear(&id);
+fs::path pinnedFolder() {
+    return knownFolder(FOLDERID_RoamingAppData) / L"Microsoft" / L"Internet Explorer" / L"Quick Launch" /
+           L"User Pinned" / L"TaskBar";
+}
+
+// The picture files of other versions.
+void removeIcons(const fs::path& folder, const fs::path& keep) {
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::wstring name = it->path().filename().native();
+        if (name.starts_with(L"felidesk-") && name.ends_with(L".ico") && !sameFile(it->path(), keep)) {
+            std::error_code ignored;
+            fs::remove(it->path(), ignored);
+        }
     }
-    return SUCCEEDED(shell.As(&file)) && SUCCEEDED(file->Save(link.c_str(), TRUE));
+}
+
+// Points every shortcut to the new picture and has Windows forget the old one.
+void refreshIcons(const fs::path& folder, bool desktop) {
+    const fs::path exe = folder / L"FeliDesk.exe", icon = folder / kIconFile;
+    createShortcut(startShortcut(), exe, icon);
+    std::error_code ec;
+    if (desktop)
+        createShortcut(desktopShortcut(), exe, icon);
+    else if (fs::exists(desktopShortcut(), ec))
+        refreshShortcutIcon(desktopShortcut(), exe, icon);
+    std::vector<fs::path> changed = {exe, folder / L"FeliDeskServer.exe", folder / L"uninstall.exe", startShortcut(),
+                                     desktopShortcut()};
+    for (fs::directory_iterator it(pinnedFolder(), ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == L".lnk" && refreshShortcutIcon(it->path(), exe, icon))
+            changed.push_back(it->path());
+    removeIcons(folder, icon);
+    refreshShellIcons(changed);
 }
 
 void setString(HKEY key, const wchar_t* name, const std::wstring& value) {
@@ -152,8 +174,7 @@ std::wstring install(const fs::path& folder, bool desktop, bool autostart) {
         return tr(L"Impossibile creare il programma di rimozione.", L"Cannot create the uninstaller.");
     totalBytes += fs::file_size(uninstaller, ec);
     const fs::path exe = folder / L"FeliDesk.exe";
-    createShortcut(startShortcut(), exe);
-    if (desktop) createShortcut(desktopShortcut(), exe);
+    refreshIcons(folder, desktop);
 
     HKEY key = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstallKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) !=
@@ -190,6 +211,7 @@ void uninstall(const fs::path& folder, bool removeData) {
     closeRunning(folder);
     std::error_code ec;
     for (const auto& f : kFiles) fs::remove(folder / f.path, ec);
+    removeIcons(folder, {});
     fs::remove(folder / L"docs", ec);  // only succeeds when empty
     fs::remove(folder / L"licenses", ec);
     DeleteFileW(startShortcut().c_str());

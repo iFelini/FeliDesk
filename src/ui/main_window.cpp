@@ -182,6 +182,10 @@ void MainWindow::onClose() {
 
 LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
     if (m == WM_KEYDOWN && w == VK_ESCAPE) {
+        if (!news_.empty() && !remoteInteraction())
+            closeNews();
+        else if (offer_ && !remoteInteraction())
+            closeOffer();
         renaming_.clear();
         confirmDelete_.clear();
     }
@@ -191,6 +195,9 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
 void MainWindow::draw(Ui& ui) {
     Rect all = clientRect();
     titleBar(ui, all.takeTop(kTitle));
+    const Rect below = all;
+    const bool dialog = !news_.empty() || offer_;
+    if (dialog) ui.setModal(below);  // what lies behind waits
     Rect content = all.inset(kPad, 0);
     content.h -= kPad;
     // on large screens the content stays compact and centred instead of stretching
@@ -203,6 +210,15 @@ void MainWindow::draw(Ui& ui) {
         case Page::Home: home(ui, content); break;
         case Page::Devices: devices(ui, content); break;
         case Page::Settings: settings(ui, content); break;
+    }
+    if (dialog) {
+        ui.c.fill(below, Color(0x0C0709, 0.64f));  // pure black here leaves specks on some GPUs
+        ui.enterPopup();
+        if (!news_.empty())
+            newsDialog(ui, below);
+        else
+            offerDialog(ui, below);
+        ui.leavePopup();
     }
     if (!toast_.empty()) {
         if (steadyMs() < toastUntil_) {
@@ -387,6 +403,110 @@ void MainWindow::updateBanner(Ui& ui, const Rect& r) {
         ui.defer([this] { requestUpdate(); });
 }
 
+void MainWindow::showNews(std::vector<const ReleaseNotes*> news) {
+    news_ = std::move(news);
+    ui_.clearFocus();
+    invalidate();
+}
+
+void MainWindow::offerUpdate() {
+    offer_ = true;
+    offerNever_ = false;
+    ui_.clearFocus();
+    invalidate();
+}
+
+void MainWindow::closeNews() {
+    news_.clear();
+    App::get().engine().config().update([](Settings& s) { s.seenVersion = FD_VERSION_STRING; });
+    invalidate();
+}
+
+void MainWindow::closeOffer() {
+    offer_ = false;
+    if (offerNever_) App::get().engine().config().update([](Settings& s) { s.updatePopup = false; });
+    invalidate();
+}
+
+// Version by version: what was added, fixed and removed.
+void MainWindow::newsDialog(Ui& ui, const Rect& area) {
+    Canvas& c = ui.c;
+    const float w = std::min(600.0f, area.w - 40), h = std::min(560.0f, area.h - 32);
+    const Rect card{area.cx() - w / 2, area.cy() - h / 2, w, h};
+    c.fill(card, Color(kPanel, 0.99f), 26);
+    c.stroke(card, kLineStrong, 26);
+    Rect in = card.inset(26, 22);
+    c.text(tr(L"Novità di FeliDesk", L"What's new in FeliDesk"), in.takeTop(30, 14), {21, Weight::SemiBold});
+    Rect foot = in.takeBottom(42, 16);
+    const float offset = ui.beginScroll("news.list", in);
+    float y = in.y - offset;
+    auto line = [&](const std::wstring& text, float x, float size, Weight weight, Color colour, float gap) {
+        const float width = in.w - 14 - x;
+        const float height = c.textHeight(text, width, size, weight);
+        c.text(text, {in.x + x, y, width, height}, {size, weight, colour, Align::Start, Align::Start, true});
+        y += height + gap;
+    };
+    for (const ReleaseNotes* n : news_) {
+        line(tr(L"Versione ", L"Version ") + widen(n->version), 0, 16, Weight::SemiBold, kText, 8);
+        auto group = [&](const std::wstring& title, uint32_t colour, const std::vector<Change>& changes) {
+            if (changes.empty()) return;
+            c.circle(in.x + 4, y + 8.5f, 4, Color(colour));
+            line(title, 16, 12.5f, Weight::Medium, kText, 5);
+            for (const Change& change : changes) {
+                c.circle(in.x + 20, y + 9, 1.6f, kTextDim);
+                line(tr(change.it, change.en), 30, 12.5f, Weight::Light, kTextSoft, 4);
+            }
+            y += 5;
+        };
+        group(tr(L"Aggiunte", L"Added"), kSuccess, n->added);
+        group(tr(L"Correzioni", L"Fixed"), kBlue, n->fixed);
+        group(tr(L"Rimozioni", L"Removed"), kDanger, n->removed);
+        y += 12;
+    }
+    ui.endScroll(y + offset - in.y);
+    const std::wstring close = tr(L"Chiudi", L"Close");
+    if (ui.button("news.close", foot.takeRight(ui.buttonWidth(close, false, 42) + 30), close, ButtonKind::Primary))
+        ui.defer([this] { closeNews(); });
+}
+
+void MainWindow::offerDialog(Ui& ui, const Rect& area) {
+    using update::State;
+    Canvas& c = ui.c;
+    const update::Snapshot s = App::get().updater().snapshot();
+    const float w = std::min(480.0f, area.w - 40), h = 248;
+    const Rect card{area.cx() - w / 2, area.cy() - h / 2, w, h};
+    c.fill(card, Color(kPanel, 0.99f), 26);
+    c.stroke(card, kLineStrong, 26);
+    Rect in = card.inset(26, 22);
+    c.logo({in.x, in.y, 40, 40});
+    Rect head = in.takeTop(40, 14);
+    head.takeLeft(52);
+    c.text(tr(L"È disponibile FeliDesk ", L"Available: FeliDesk ") + widen(s.latest), head, {19, Weight::SemiBold});
+    std::wstring detail = updateErrorText(s.error);
+    if (s.state == State::Downloading)
+        detail = tr(L"Scaricamento… ", L"Downloading… ") + std::to_wstring(s.percent) + L"%";
+    else if (s.state == State::Installing)
+        detail = tr(L"Installazione in corso: FeliDesk si riavvia.", L"Installing: FeliDesk will restart.");
+    else if (detail.empty())
+        detail = tr(L"Vuoi aggiornare adesso? ID e impostazioni restano e FeliDesk si riavvia.",
+                    L"Update now? ID and settings are kept and FeliDesk restarts.");
+    c.text(detail, in.takeTop(44, 10), {13, Weight::Light, kTextSoft, Align::Start, Align::Start, true});
+    if (ui.checkbox("offer.never", in.takeTop(26, 18), tr(L"Non mostrare più", L"Do not show again"), offerNever_)) {
+        offerNever_ = !offerNever_;
+        invalidate();
+    }
+    Rect row = in.takeTop(42);
+    const std::wstring go = tr(L"Aggiorna", L"Update"), later = tr(L"Non ora", L"Not now");
+    if (ui.button("offer.update", row.takeRight(ui.buttonWidth(go, false, 42) + 30, 10), go, ButtonKind::Primary,
+                  nullptr, s.state == State::Available))
+        ui.defer([this] {
+            if (offerNever_) App::get().engine().config().update([](Settings& v) { v.updatePopup = false; });
+            requestUpdate();  // asks for a second click while a session runs
+        });
+    if (ui.button("offer.later", row.takeRight(ui.buttonWidth(later, false, 42) + 10), later, ButtonKind::Ghost))
+        ui.defer([this] { closeOffer(); });
+}
+
 void MainWindow::updates(Ui& ui, Rect& area) {
     using update::State;
     update::Updater& updater = App::get().updater();
@@ -421,6 +541,12 @@ void MainWindow::updates(Ui& ui, Rect& area) {
             break;
     }
     note(ui, area, status, kTextSoft);
+    if (s.state != State::Unavailable) {
+        const bool ask = App::get().engine().config().settings().updatePopup;
+        if (ui.toggleRow("update.popup", area, tr(L"Chiedi all'avvio se aggiornare", L"Ask to update at start-up"),
+                         L"", ask))
+            App::get().engine().config().update([&](Settings& v) { v.updatePopup = !ask; });
+    }
     if (const std::wstring problem = updateErrorText(s.error); !problem.empty())
         note(ui, area, problem, Color(0xFF9A9E));
     if (s.state == State::SigningIn)
@@ -1463,6 +1589,10 @@ float MainWindow::about(Ui& ui, Rect area) {
             else
                 toast(tr(L"Guida non trovata accanto al programma", L"Guide not found next to the program"));
         });
+    const std::wstring news = tr(L"Novità", L"What's new");
+    if (ui.button("about.news", row.takeLeft(ui.buttonWidth(news, true, 40), 10), news, ButtonKind::Ghost,
+                  icon::kFile))
+        ui.defer([this] { showNews(notesSince("", FD_VERSION_STRING)); });
     if (ui.button("about.licences", row.takeLeft(ui.buttonWidth(licenses, true, 40), 10), licenses, ButtonKind::Ghost,
                   icon::kFile))
         ui.defer([this] {

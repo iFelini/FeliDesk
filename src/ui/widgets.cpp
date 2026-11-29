@@ -63,7 +63,7 @@ void Ui::beginFrame() {
     clips_.clear();
     scrollStack_.clear();
     tipText_.clear();
-    havePopup_ = inPopup_ = false;
+    havePopup_ = inPopup_ = modal_ = false;
     textFocus_ = false;
     animating_ = false;
     cursor_ = LoadCursorW(nullptr, IDC_ARROW);
@@ -125,6 +125,7 @@ void Ui::refuse() {
 }
 
 bool Ui::focusable(const std::string& id, const Rect&) {
+    if (modal_ && !inPopup_) return false;
     order_.push_back(id);
     return focus_ == id;
 }

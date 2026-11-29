@@ -46,6 +46,9 @@
 #include "ui/backdrop.h"
 #include "ui/panels.h"
 #include "ui/session_window.h"
+#include "ui/changelog.h"
+#include "ui/shortcuts.h"
+#include "version.h"
 #include "ui/remote_policy.h"
 #include "ui/window.h"
 #include "update/updater.h"
@@ -1300,7 +1303,8 @@ void testRemotePolicy() {
           "net.mode#1", "setup.host", "setup.use", "general.autostart", "general.tray", "general.folder",
           "general.name", "about.logs", "req.accept", "req.reject", "req.control", "req.trust", "ind.p.control",
           "ind.p.files", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
-          "update.signin", "update.install", "update.banner", "update.signout", "popup.keyboard",
+          "update.signin", "update.install", "update.banner", "update.signout", "update.popup", "offer.update",
+          "offer.never", "popup.keyboard",
           "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
           "attach.3.open", "sec.share.choose", "sec.default.shared", "req.shared", "ind.p.shared", "something.new"})
         CHECK(!ui::remoteMayUse(id));
@@ -2667,6 +2671,56 @@ void testLogoView() {
     window.destroy();
 }
 
+// ---------------------------------------------------------------- news, update question, icons
+
+void testNews() {
+    const auto& all = ui::changelog();
+    REQUIRE(!all.empty());
+    CHECK(std::string(all.front().version) == FD_VERSION_STRING);  // every release writes its news
+    for (size_t i = 0; i < all.size(); ++i) {
+        CHECK(!all[i].added.empty() || !all[i].fixed.empty() || !all[i].removed.empty());
+        if (i) CHECK(*update::compareVersions(all[i - 1].version, all[i].version) > 0);  // newest first
+    }
+    const auto since = ui::notesSince("1.6.0", "1.8.0");
+    CHECK(since.size() == 2 && std::string(since[0]->version) == "1.8.0" && std::string(since[1]->version) == "1.7.0");
+    CHECK(ui::notesSince("", "1.8.0").size() == all.size());  // nothing known: everything
+    CHECK(ui::notesSince("1.8.0", "1.8.0").empty() && ui::notesSince("9.0.0", "1.8.0").empty());
+    CHECK(ui::notesSince("", "1.2.0").size() == 3);  // never what is not installed
+
+    const fs::path dir = tempRoot() / L"news";
+    {
+        Config fresh(dir);
+        CHECK(fresh.firstRun() && fresh.settings().seenVersion.empty() && fresh.settings().updatePopup);
+        fresh.update([](Settings& v) { v.seenVersion = "1.8.0", v.updatePopup = false; });
+    }
+    {
+        Config again(dir);
+        CHECK(!again.firstRun() && again.settings().seenVersion == "1.8.0" && !again.settings().updatePopup);
+    }
+    // a profile of an older version is not a first run
+    fs::remove(dir / L"settings.json");
+    writeFileAtomic(dir / L"identity.bin", "x", 1);
+    CHECK(!Config(dir).firstRun());
+}
+
+void testShortcuts() {
+    const fs::path dir = tempRoot() / L"shortcuts";
+    fs::create_directories(dir);
+    const fs::path target = exePath(), other = dir / L"other.exe";
+    const fs::path oldIcon = dir / L"felidesk-1.0.0.ico", newIcon = dir / L"felidesk-2.0.0.ico";
+    for (const auto& f : {other, oldIcon, newIcon}) writeFileAtomic(f, "x", 1);
+    const fs::path mine = dir / L"mine.lnk", theirs = dir / L"theirs.lnk";
+    CHECK(ui::createShortcut(mine, target, oldIcon));
+    CHECK(ui::createShortcut(theirs, other, oldIcon));
+    CHECK(_wcsicmp(ui::shortcutIcon(mine).c_str(), oldIcon.c_str()) == 0);
+    CHECK(ui::refreshShortcutIcon(mine, target, newIcon));
+    CHECK(_wcsicmp(ui::shortcutIcon(mine).c_str(), newIcon.c_str()) == 0);
+    // a shortcut to something else is left alone
+    CHECK(!ui::refreshShortcutIcon(theirs, target, newIcon));
+    CHECK(_wcsicmp(ui::shortcutIcon(theirs).c_str(), oldIcon.c_str()) == 0);
+    CHECK(!ui::refreshShortcutIcon(dir / L"missing.lnk", target, newIcon));
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -2785,6 +2839,8 @@ int wmain(int argc, wchar_t** argv) {
         {"input-live", testInputLive},
         {"backdrop", testBackdrop},
         {"remote-policy", testRemotePolicy},
+        {"news", testNews},
+        {"shortcuts", testShortcuts},
         {"remote-window", testRemoteWindow},
         {"remote-control-session", testRemoteControlSession},
         {"share-and-chat", testSharedFolderAndChat},

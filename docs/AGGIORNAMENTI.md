@@ -14,6 +14,11 @@ La **prima volta** la 1.5.0 si installa a mano, avviando il setup, su entrambi i
    Premi **Aggiorna**: FeliDesk scarica il setup, ne verifica la firma, lo installa e si riavvia.
    Se c'è una sessione in corso serve un secondo clic, perché verrà interrotta.
 
+Se la versione nuova viene trovata appena avviato il programma, un riquadro chiede se aggiornare.
+Con **Non mostrare più** non lo chiede più; si riattiva con *Chiedi all'avvio se aggiornare*.
+Dopo ogni aggiornamento compaiono le **novità** (aggiunte, correzioni, rimozioni): chiuse una volta,
+non tornano fino all'aggiornamento successivo; si rileggono da *Informazioni › Novità*.
+
 ID, identità, impostazioni e server restano. Il controllo avviene poco dopo l'avvio e poi ogni
 6 ore; **Controlla ora** lo ripete subito. **Esci da GitHub** elimina l'accesso da quel PC.
 
@@ -27,7 +32,8 @@ La versione portable e le copie avviate da altre cartelle non si aggiornano da s
 
 ## Pubblicare una versione (solo chi ha la chiave di firma)
 
-1. Aumenta il numero di versione in `CMakeLists.txt` e `resources\app.manifest` e fai il commit.
+1. Aumenta il numero di versione in `CMakeLists.txt` e `resources\app.manifest`, aggiungi le novità in
+   `src\ui\changelog.cpp` (il test `news` lo controlla) e fai il commit.
 2. Esegui:
 
 ```powershell

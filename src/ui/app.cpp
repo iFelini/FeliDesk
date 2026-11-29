@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "files/share.h"
 #include "ui/app_icon.h"
+#include "ui/changelog.h"
 #include "ui/host_windows.h"
 #include "ui/main_window.h"
 #include "ui/session_window.h"
@@ -150,6 +151,16 @@ int App::run(const AppOptions& options) {
 
     main_ = std::make_unique<MainWindow>();
     main_->open();
+    startedMs_ = steadyMs();
+    // after an update: the news, until they are closed
+    if (const std::string seen = engine_->config().settings().seenVersion; seen != FD_VERSION_STRING) {
+        auto news = engine_->config().firstRun() ? std::vector<const ReleaseNotes*>()
+                                                 : notesSince(seen, FD_VERSION_STRING);
+        if (news.empty())
+            engine_->config().update([](Settings& s) { s.seenVersion = FD_VERSION_STRING; });
+        else
+            main_->showNews(std::move(news));
+    }
     engine_->setListener([this] {
         if (!syncPending_.exchange(true)) PostMessageW(hidden_, kSync, 0, 0);
     });
@@ -250,6 +261,11 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
 void App::updateChanged() {
     if (quitting_ || !updater_) return;
     const update::Snapshot s = updater_->snapshot();
+    // asked only for what is found right after the start; later ones show in the Home page
+    if (s.state == update::State::Available && !offered_ && main_ && steadyMs() - startedMs_ < 90000) {
+        offered_ = true;
+        if (engine_->config().settings().updatePopup) main_->offerUpdate();
+    }
     if (s.state == update::State::Available && s.latest != announced_) {
         announced_ = s.latest;
         notify(L"FeliDesk", tr(L"È disponibile la versione ", L"Version available: ") + widen(s.latest));

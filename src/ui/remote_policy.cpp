@@ -16,6 +16,7 @@ bool remoteMayUse(std::string_view widget) {
                                                                                  // it shows the server key
         "home.copyid", "home.copycode", "home.filter", "devices.filter",
         "general.language", "general.folder.open", "about.guide", "about.licences",
+        "about.news", "news.close", "offer.later",  // reading the news and putting an update off
         "ind.stop", "ind.files", "ind.chat", "ind.perms",
     };
     if (std::find(std::begin(exact), std::end(exact), id) != std::end(exact)) return true;

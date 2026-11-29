@@ -1,0 +1,87 @@
+#include "ui/changelog.h"
+
+#include "update/updater.h"
+
+namespace fd::ui {
+
+const std::vector<ReleaseNotes>& changelog() {
+    static const std::vector<ReleaseNotes> notes = {
+        {"1.8.0",
+         {{L"Dopo ogni aggiornamento, questo riquadro con le novità (si riapre da Informazioni).",
+           L"After each update, this panel with what changed (open it again from About)."},
+          {L"All'avvio, se c'è una versione nuova, FeliDesk chiede se aggiornare.",
+           L"At start-up, if there is a newer version, FeliDesk asks whether to update."},
+          {L"Logo con i colori Tramonto, dal pesca al blu.", L"Logo in sunset colours, from peach to blue."}},
+         {{L"Dopo un aggiornamento le icone sul desktop, nella barra delle applicazioni e degli eseguibili "
+           L"vengono rinfrescate.",
+           L"After an update the icons on the desktop, in the taskbar and of the programs are refreshed."}},
+         {}},
+        {"1.7.0",
+         {{L"Volume generale e mixer delle applicazioni del PC remoto, solo per chi si connette.",
+           L"Main volume and a mixer of the remote applications, for the person connecting only."},
+          {L"Le scelte del volume vengono ricordate per ogni computer.", L"Volume choices are kept per computer."},
+          {L"Nuovo logo.", L"New logo."}},
+         {},
+         {{L"Il pulsante del volume non spegne più l'audio con un solo clic: si usa il riquadro.",
+           L"The volume button no longer mutes with one click: use the panel."}}},
+        {"1.6.0",
+         {},
+         {{L"Un messaggio costruito apposta non può più chiudere FeliDesk o il server.",
+           L"A crafted message can no longer close FeliDesk or the server."},
+          {L"Le librerie messe nella cartella del programma vengono ignorate.",
+           L"Libraries placed in the program's folder are ignored."}},
+         {}},
+        {"1.5.0",
+         {{L"Aggiornamenti dal programma, con accesso GitHub e setup firmato.",
+           L"Updates from within the program, with GitHub sign-in and a signed setup."}},
+         {},
+         {}},
+        {"1.4.0",
+         {{L"Una cartella dedicata a ogni sessione, con un riquadro per aprirla.",
+           L"A folder for each session, with a banner that opens it."},
+          {L"Cartella condivisa predefinita: non serve configurarla.", L"A default shared folder: nothing to set up."}},
+         {{L"I file delle cartelle sincronizzate con il cloud sono di nuovo visibili.",
+           L"Files in cloud synchronised folders are visible again."}},
+         {}},
+        {"1.3.1",
+         {{L"Pulsante File con le schede Trasferimenti, PC remoto e Cartella condivisa.",
+           L"A Files button with Transfers, Remote PC and Shared folder tabs."}},
+         {},
+         {}},
+        {"1.3.0",
+         {{L"Tastiera automatica tra computer con layout diversi.",
+           L"Automatic keyboard between computers with different layouts."}},
+         {},
+         {}},
+        {"1.2.0",
+         {{L"Permesso Cartella condivisa; \"Trasferire file\" diventa \"Accesso al File System\".",
+           L"Shared folder permission; \"Transfer files\" becomes \"File system access\"."},
+          {L"File e immagini nella chat.", L"Files and pictures in the chat."}},
+         {},
+         {}},
+        {"1.1.0",
+         {{L"Fino a 120 e 144 immagini al secondo, con meno ritardo.", L"Up to 120 and 144 frames per second, with less delay."},
+          {L"FeliDesk utilizzabile da remoto, con sicurezza e permessi riservati al proprietario.",
+           L"FeliDesk can be used remotely; security and permissions stay with the owner."}},
+         {{L"Sfondo senza bande di colore.", L"A background without colour bands."}},
+         {}},
+        {"1.0.0",
+         {{L"Prima versione: schermo, controllo, audio, file, chat e appunti cifrati tra i due computer.",
+           L"First version: screen, control, audio, files, chat and clipboard, encrypted between the two computers."}},
+         {},
+         {}},
+    };
+    return notes;
+}
+
+std::vector<const ReleaseNotes*> notesSince(const std::string& seen, const std::string& current) {
+    std::vector<const ReleaseNotes*> out;
+    for (const ReleaseNotes& n : changelog()) {
+        const auto upTo = update::compareVersions(n.version, current);
+        const auto after = update::compareVersions(n.version, seen);
+        if (upTo && *upTo <= 0 && (!after || *after > 0)) out.push_back(&n);
+    }
+    return out;
+}
+
+}  // namespace fd::ui

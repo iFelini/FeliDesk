@@ -61,6 +61,8 @@ private:
     std::unique_ptr<Engine> engine_;
     std::unique_ptr<update::Updater> updater_;
     std::string announced_;  // newer version already notified
+    uint64_t startedMs_ = 0;
+    bool offered_ = false;  // the question asked at start-up
     void updateChanged();
     HWND hidden_ = nullptr;
     std::unique_ptr<MainWindow> main_;

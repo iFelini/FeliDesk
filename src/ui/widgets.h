@@ -89,6 +89,8 @@ public:
 
     // While a popup is open, widgets underneath it ignore the mouse.
     void setPopup(const Rect& r) { popup_ = r, havePopup_ = true; }
+    // A dialog over `r`: besides the mouse, the keyboard cannot reach what lies behind.
+    void setModal(const Rect& r) { setPopup(r), modal_ = true; }
     void enterPopup() { inPopup_ = true; }
     void leavePopup() { inPopup_ = false; }
 
@@ -124,7 +126,7 @@ private:
     std::vector<Rect> interactive_;
     std::vector<Rect> clips_;
     Rect popup_{};
-    bool havePopup_ = false, inPopup_ = false;
+    bool havePopup_ = false, inPopup_ = false, modal_ = false;
     std::map<std::string, Edit> edits_;
     std::map<std::string, float> scrolls_, contentHeights_;
     std::vector<std::pair<std::string, Rect>> scrollStack_;

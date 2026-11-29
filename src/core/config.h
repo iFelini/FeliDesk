@@ -70,6 +70,8 @@ struct Settings {
     std::string sharedFolder;  // what the "shared folder" permission opens; empty = none
     bool startWithWindows = false;
     bool minimizeToTray = true;
+    std::string seenVersion;  // whose news the owner has closed
+    bool updatePopup = true;  // ask at start-up when there is a newer version
 };
 
 struct DeviceEntry {
@@ -112,6 +114,7 @@ class Config {
 public:
     explicit Config(fs::path directory);
     const fs::path& directory() const { return dir_; }
+    bool firstRun() const { return firstRun_; }  // there were no settings yet
 
     Settings settings() const;
     std::vector<DeviceEntry> devices() const;
@@ -150,6 +153,7 @@ private:
     void load();
     void save();
     fs::path dir_;
+    bool firstRun_ = false;
     mutable std::mutex mutex_;
     std::mutex saveMutex_;
     Settings settings_;

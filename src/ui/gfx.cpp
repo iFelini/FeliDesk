@@ -539,11 +539,25 @@ void Canvas::path(const char* data, const Rect& r, const Color& color, float str
 
 void Canvas::logo(const Rect& r) {
     const float size = std::min(r.w, r.h);
-    // the outline is drawn a little heavier when the mark is small
-    const float heavier = size <= 30 ? 1.5f : size <= 40 ? 1.25f : 1.0f;
-    path(icon::kLogo, r, Color(theme::kWhite), 1, true);
-    path(icon::kLogo, r, Color(theme::kBlue), icon::kLogoOutline * heavier * size / 24);
-    path(icon::kLogoEyes, r, Color(theme::kBlue), 1, true);
+    ID2D1PathGeometry* head = geometry(icon::kLogo);
+    const D2D1_GRADIENT_STOP stops[] = {{0, Color(icon::kLogoFrom).d2d()}, {1, Color(icon::kLogoTo).d2d()}};
+    ComPtr<ID2D1GradientStopCollection> collection;
+    ComPtr<ID2D1LinearGradientBrush> shade;
+    const float* g = icon::kLogoLine;
+    if (!head || FAILED(dc_->CreateGradientStopCollection(stops, 2, &collection)) ||
+        FAILED(dc_->CreateLinearGradientBrush({{g[0], g[1]}, {g[2], g[3]}}, collection.Get(), &shade)))
+        return;
+    // the shape is drawn a little fuller when the mark is small
+    const float fuller = size <= 30 ? 1.5f : size <= 40 ? 1.25f : 1.0f;
+    const float s = size / 24.0f;
+    D2D1_MATRIX_3X2_F old;
+    dc_->GetTransform(&old);
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(s, s) *
+                      D2D1::Matrix3x2F::Translation(r.cx() - 12 * s, r.cy() - 12 * s) * old);
+    dc_->FillGeometry(head, shade.Get());
+    dc_->DrawGeometry(head, shade.Get(), icon::kLogoOutline * fuller, round_.Get());
+    dc_->SetTransform(old);
+    path(icon::kLogoEyes, r, Color(icon::kLogoEyeColour), 1, true);
 }
 
 void Canvas::bitmap(const uint8_t* bgra, int width, int height, const Rect& r) {

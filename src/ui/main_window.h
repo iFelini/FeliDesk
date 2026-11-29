@@ -2,6 +2,7 @@
 // book and the settings.
 #pragma once
 #include "session/engine.h"
+#include "ui/changelog.h"
 #include "ui/window.h"
 
 namespace fd::ui {
@@ -14,6 +15,9 @@ public:
     void prefill(const std::string& id);
     void showPage(Page page);
     void refresh();  // repaints only if something shown has changed
+    // The news of the versions given; closing them marks the current version as seen.
+    void showNews(std::vector<const ReleaseNotes*> news);
+    void offerUpdate();  // asks whether to install the newer version now
 
 protected:
     void draw(Ui& ui) override;
@@ -25,6 +29,12 @@ private:
     void updateBanner(Ui& ui, const Rect& r);
     void updates(Ui& ui, Rect& area);  // the block in the About page
     void requestUpdate();
+    void newsDialog(Ui& ui, const Rect& area);
+    void offerDialog(Ui& ui, const Rect& area);
+    void closeNews();
+    void closeOffer();
+    std::vector<const ReleaseNotes*> news_;  // empty: no dialog
+    bool offer_ = false, offerNever_ = false;
     uint64_t updateConfirmUntil_ = 0;  // an update during a session needs a second click
     void titleBar(Ui& ui, const Rect& bar);
     void home(Ui& ui, Rect area);

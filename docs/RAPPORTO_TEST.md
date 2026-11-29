@@ -1,6 +1,32 @@
-# FeliDesk 1.7.0 – rapporto dei test
+# FeliDesk 1.8.0 – rapporto dei test
 
-Data: 29 novembre 2026, un solo computer. **La 1.7.0 non è ancora stata provata tra due PC.**
+Data: 29 novembre 2026, un solo computer. **La 1.8.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Logo con i colori Tramonto.
+- Riquadro delle novità dopo un aggiornamento e domanda di aggiornamento all'avvio.
+- Il setup dà alle icone un file con il numero di versione, aggiorna i collegamenti (anche sul
+  desktop e sulla barra) e chiede a Windows di rileggerle.
+
+## Esito: 31 test eseguiti, 1015 controlli, 0 errori (con `--sound --views`)
+Saltati **input-live** e **remote-window** (muovono il mouse), STUN pubblico e le prestazioni.
+`news` verifica l'elenco delle versioni e le impostazioni; `shortcuts` che cambia l'icona solo
+ai collegamenti verso FeliDesk. Con il programma impacchettato e un profilo di prova: il riquadro
+delle novità compare, si chiude, resta chiuso al riavvio. La domanda di aggiornamento è stata
+vista a schermo con una modifica temporanea (poi tolta) che simulava una versione disponibile.
+Le icone dentro i tre eseguibili sono quelle nuove.
+
+Trovato e corretto durante le prove: il velo nero dietro i riquadri lasciava puntini neri sullo
+schermo di questo PC.
+
+**Non verificati:** il setup 1.8.0 eseguito davvero (quindi il rinfresco delle icone sul desktop e
+sulla barra), la domanda di aggiornamento con un aggiornamento vero.
+
+---
+
+# Rapporto della versione 1.7.0
+
+Data: 29 novembre 2026, un solo computer.
 
 ## Novità
 - Logo nuovo in icone, interfaccia, notifiche e setup; contorno più spesso nelle misure piccole.

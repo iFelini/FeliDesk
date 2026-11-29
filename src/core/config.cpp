@@ -78,7 +78,11 @@ std::vector<TrustedEntry> Config::trusted() const {
 void Config::load() {
     settings_.deviceName = computerName();
     auto raw = readFile(dir_ / L"settings.json");
-    if (!raw) return;
+    if (!raw) {
+        std::error_code ec;
+        firstRun_ = !fs::exists(dir_ / L"settings.json", ec) && !fs::exists(dir_ / L"identity.bin", ec);
+        return;
+    }
     Json root = parseJson({reinterpret_cast<const char*>(raw->data()), raw->size()});
     if (!root.is_object()) {
         FD_WARN("settings.json is not valid; defaults are used and the old file is kept as .bad");
@@ -123,6 +127,8 @@ void Config::load() {
     read(s, "sharedFolder", c.sharedFolder);
     read(s, "startWithWindows", c.startWithWindows);
     read(s, "minimizeToTray", c.minimizeToTray);
+    read(s, "seenVersion", c.seenVersion);
+    read(s, "updatePopup", c.updatePopup);
     c.serverPort = std::clamp(c.serverPort, 1, 65535);
     c.fps = normalizedFps(c.fps);
 
@@ -208,7 +214,9 @@ void Config::save() {
                             {"downloadDir", c.downloadDir},
                             {"sharedFolder", c.sharedFolder},
                             {"startWithWindows", c.startWithWindows},
-                            {"minimizeToTray", c.minimizeToTray}};
+                            {"minimizeToTray", c.minimizeToTray},
+                            {"seenVersion", c.seenVersion},
+                            {"updatePopup", c.updatePopup}};
         Json devices = Json::array();
         for (const auto& d : devices_)
             devices.push_back({{"id", d.id},

@@ -3,12 +3,16 @@
 
 namespace fd::ui::icon {
 
-// FeliDesk mark on a 24 x 24 grid: fill the head in white, outline it in blue, then
-// fill the eyes in blue (Canvas::logo).
+// FeliDesk mark on a 24 x 24 grid: fill and outline the head with the gradient, then
+// fill the eyes (Canvas::logo).
 inline constexpr const char* kLogo =
     "M9.300 8.930 C8.128 7.376 6.752 5.796 5.707 5.796 C4.077 5.745 2.192 10.153 2.854 13.006 C1.529 14.229 0.536 15.911 0.561 17.439 C0.510 20.471 3.465 22.458 7.771 22.484 L16.663 22.484 C20.917 22.484 23.440 19.783 23.440 16.013 C23.440 14.637 23.134 13.287 22.522 12.166 C23.108 9.720 22.828 6.026 22.089 3.733 C21.631 2.255 21.070 1.516 20.306 1.516 C19.134 1.516 16.051 4.828 14.599 7.987 C12.561 7.835 10.930 8.217 9.300 8.930 Z";
 inline constexpr const char* kLogoEyes =
     "M8.204 18.407 C8.950 18.407 9.555 17.438 9.555 16.242 C9.555 15.046 8.950 14.076 8.204 14.076 C7.458 14.076 6.854 15.046 6.854 16.242 C6.854 17.438 7.458 18.407 8.204 18.407 Z M17.987 17.847 C18.719 17.847 19.312 16.877 19.312 15.681 C19.312 14.485 18.719 13.516 17.987 13.516 C17.256 13.516 16.663 14.485 16.663 15.681 C16.663 16.877 17.256 17.847 17.987 17.847 Z";
 inline constexpr float kLogoOutline = 1.121f;  // width, in grid units
+inline constexpr unsigned kLogoFrom = 0xFFC2A6;
+inline constexpr unsigned kLogoTo = 0x4C86FF;
+inline constexpr unsigned kLogoEyeColour = 0x1B1620;
+inline constexpr float kLogoLine[] = {4.281f, 4.319f, 19.669f, 19.707f};  // gradient from x1, y1 to x2, y2
 
 }  // namespace fd::ui::icon
