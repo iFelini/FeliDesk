@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.3.1.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.3.1-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.4.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.4.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -150,36 +150,36 @@ Ci sono due permessi, indipendenti:
 | Permesso | Cosa può fare l'altro |
 |---|---|
 | **Accesso al File System** | Sfogliare e scaricare i file di tutto il computer e inviarne (arrivano nella cartella dei file ricevuti). |
-| **Cartella condivisa** | Vedere, scaricare e caricare file **soltanto** nella cartella che hai scelto. Non vede dove si trova. |
+| **Cartella condivisa** | Vedere, scaricare e caricare file **soltanto** nella cartella di quella sessione. Non vede dove si trova. |
 
-**Scegliere la cartella:** *Impostazioni › Sicurezza*, sotto *Permessi proposti*, **Scegli
-cartella** (la richiesta compare anche attivando il permesso la prima volta). Non si possono
-condividere un disco intero, né le cartelle di Windows, dei programmi o dei dati delle applicazioni.
-I collegamenti (scorciatoie di cartella, *junction*) che portano fuori non vengono mostrati né seguiti.
+**La cartella di ogni sessione:** non serve preparare nulla. Per ogni sessione con il permesso,
+FeliDesk crea una cartella con data, ora e nome di chi si collega (per esempio
+`2026-11-29 17.06.12 - PC di Marco`) dentro *Documenti\FeliDesk Condivisa*. Chi si collega vede
+solo quella, all'inizio vuota; una riconnessione automatica continua nella stessa.
 
-**Dal lato di chi controlla:** il pulsante **File** della barra apre le schede che i permessi
-consentono: **Trasferimenti** sempre, **PC remoto** con l'Accesso al File System, **Condivisa** con
-la Cartella condivisa. Nelle ultime due, **Scarica** prende gli elementi selezionati; in
-**Condivisa**, **Carica qui** (o trascinando i file mentre la scheda è aperta) li mette nella
-cartella che stai guardando.
+- **Sul PC controllato:** nell'indicatore rosso apri **File** e premi il riquadro **Cartella di
+  questa sessione**: mettici i file da dare, e lì arrivano quelli caricati dall'altro.
+- **Sul PC che controlla:** il pulsante **File** apre le schede che i permessi consentono:
+  **Trasferimenti**, **PC remoto** (con l'Accesso al File System) e **Cartella condivisa**. In
+  quest'ultima, **Scarica** prende gli elementi selezionati e **Carica qui** (o il trascinamento) li
+  mette nella cartella aperta. Il riquadro **Cartella di questa sessione** apre, sul tuo PC, la
+  cartella dove finisce ciò che ricevi: *Download\FeliDesk\<data e nome>*.
 
-- Trascina file o cartelle sulla finestra di sessione (o sull'indicatore, dal lato controllato),
-  oppure usa **Invia file** / **Invia cartella**.
-- I file ricevuti finiscono in *Download\FeliDesk* (modificabile in *Impostazioni › Generale*); non
-  sovrascrivono mai file esistenti.
-- Ogni file è verificato con SHA-256. Windows li considera provenienti da un altro computer.
-- Ciò che il PC controllato ti invia di sua iniziativa richiede la tua conferma.
-- Se il collegamento cade, il trasferimento in corso si interrompe e va ripetuto.
+La posizione della cartella condivisa si cambia in *Impostazioni › Sicurezza* (**Scegli cartella**,
+o **Predefinita** per tornare a quella di FeliDesk). Non si possono usare un disco intero né le
+cartelle di Windows, dei programmi o dei dati delle applicazioni. I collegamenti (scorciatoie di
+cartella, *junction*) che portano fuori non vengono mostrati né seguiti. Le cartelle delle sessioni
+restano finché non le cancelli.
 
 ### File nella chat
 
 Nella chat premi la **graffetta**, oppure trascina un file sulla chat aperta. Le **immagini** (PNG,
 JPG, GIF, BMP, WEBP fino a 20 MB) arrivano subito e si vedono nella conversazione; un clic le apre.
-Gli altri file (fino a 200 MB) compaiono con i pulsanti **Salva** e **Rifiuta**. Tutto ciò che arriva
-dalla chat finisce in *Download\FeliDesk\Chat*.
+Gli altri file (fino a 200 MB) compaiono con i pulsanti **Salva** e **Rifiuta**. Ciò che arriva
+dalla chat finisce nella sottocartella *Chat* della cartella di quella sessione.
 
 La chat con i suoi allegati **non richiede i permessi sui file**: chi è collegato può sempre
-inviarti allegati, ma solo in quella cartella. Gli allegati restano visibili finché dura la sessione.
+inviarti allegati, ma solo lì. Gli allegati restano visibili finché dura la sessione.
 
 ## 6. Accesso non presidiato
 

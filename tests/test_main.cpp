@@ -811,7 +811,7 @@ void testSessionCodeAndData() {
     CHECK(up[0].state == files::TransferState::Completed);
     std::printf("    upload 24 MiB: %.1f MiB/s (error '%s')\n",
                 24.0 * 1000 / std::max<uint64_t>(1, steadyMs() - start), up[0].error.c_str());
-    const fs::path got = pair->host->config().downloadDirectory() / L"cartella è";
+    const fs::path got = pair->host->hostSession()->localFolder() / L"cartella è";
     auto copy = readFile(got / L"big.bin", 64 * 1024 * 1024);
     CHECK(copy && *copy == big);
     CHECK(readFile(got / L"sub" / L"note.txt").value_or(Bytes{}).size() == 4);
@@ -827,7 +827,7 @@ void testSessionCodeAndData() {
     CHECK(v->transfers()->listing().failed);
     CHECK(v->transfers()->listing().entries.empty());
     v->transfers()->download({pathUtf8(got / L"sub" / L"note.txt")});
-    const fs::path pulled = pair->viewer->config().downloadDirectory() / L"note.txt";
+    const fs::path pulled = v->localFolder() / L"note.txt";
     CHECK(waitFor([&] { return fs::exists(pulled); }, 10000));
     // a file pushed by the host waits for the viewer's consent
     h->transfers()->sendPaths({got / L"sub" / L"note.txt"});
@@ -838,7 +838,7 @@ void testSessionCodeAndData() {
         return offered != 0;
     }, 5000));
     v->transfers()->respond(offered, true);
-    CHECK(waitFor([&] { return fs::exists(pair->viewer->config().downloadDirectory() / L"note (2).txt"); }, 10000));
+    CHECK(waitFor([&] { return fs::exists(v->localFolder() / L"note (2).txt"); }, 10000));
     // cancellation leaves no partial file behind
     v->transfers()->sendPaths({src / L"big.bin"});
     Sleep(60);
@@ -1453,12 +1453,13 @@ void testSharedFolderAndChat() {
     REQUIRE(fs::exists(shared / L"door" / L"secret.txt"));
 
     // what may be shared at all
-    const fs::path own = pair->host->config().directory();
-    CHECK(files::shareableFolder(shared, own));
+    const fs::path data = pair->host->config().directory();
+    CHECK(files::shareableFolder(shared, data));
     for (const fs::path& refused : {fs::path(L"C:\\"), knownFolder(FOLDERID_Windows),
-                                    knownFolder(FOLDERID_RoamingAppData), knownFolder(FOLDERID_Profile), own,
-                                    own.parent_path(), fs::path(L"\\\\server\\share"), shared / L"a.txt", fs::path()})
-        CHECK(!files::shareableFolder(refused, own));
+                                    knownFolder(FOLDERID_RoamingAppData), knownFolder(FOLDERID_Profile), data,
+                                    data.parent_path(), fs::path(L"\\\\server\\share"), shared / L"a.txt",
+                                    fs::path()})
+        CHECK(!files::shareableFolder(refused, data));
     CHECK(files::resolveShared(shared, "share:sub/b.txt").has_value());
     for (const char* escape : {"share:..", "share:../outside/secret.txt", "share:door", "share:door/secret.txt",
                                "share:C:/Windows", "share:sub/../../outside", "sub/b.txt"})
@@ -1477,8 +1478,28 @@ void testSharedFolderAndChat() {
     if (input::foregroundLayout()) CHECK(waitFor([&] { return session->hostLayout() != 0; }, 3000));
     REQUIRE(waitFor([&] { return session->transfers() != nullptr; }, 3000));
     auto manager = session->transfers();
-    const fs::path got = tempRoot() / L"share" / L"viewer-downloads";
-    const fs::path hostGot = tempRoot() / L"share" / L"host-downloads";
+    // each side has one folder for this session; the host's lies inside the shared folder
+    const fs::path got = tempRoot() / L"share" / L"viewer-downloads" / utf8Path(session->folderName());
+    const fs::path hostGot = tempRoot() / L"share" / L"host-downloads" /
+                             utf8Path(pair->host->hostSession()->folderName());
+    const fs::path own = pair->host->hostSession()->localFolder();
+    CHECK(own.parent_path() == shared && fs::is_directory(own));
+    CHECK(session->localFolder() == got && fs::is_directory(got));
+    // nothing else in the shared folder is visible, only what is in the session folder
+    CHECK(manager != nullptr);
+    fs::create_directories(own / L"sub");
+    write(own / L"a.txt", "alpha");
+    write(own / L"sub" / L"b.txt", "beta");
+    {
+        std::wstring door = L"cmd.exe /d /c mklink /J \"" + (own / L"door").native() + L"\" \"" +
+                            outside.native() + L"\" >nul";
+        PROCESS_INFORMATION child{};
+        REQUIRE(CreateProcessW(nullptr, door.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                               &startup, &child));
+        WaitForSingleObject(child.hProcess, 10000);
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
 
     auto open = [&](const std::string& path) {
         manager->browse(path);
@@ -1516,9 +1537,10 @@ void testSharedFolderAndChat() {
     const fs::path mine = root / L"upload.txt";
     write(mine, "from the viewer");
     manager->sendPaths({mine});
-    CHECK(waitFor([&] { return text(shared / L"upload.txt") == "from the viewer"; }, 8000));
+    CHECK(waitFor([&] { return text(own / L"upload.txt") == "from the viewer"; }, 8000));
     manager->sendPaths({mine}, false, "share:sub");
-    CHECK(waitFor([&] { return text(shared / L"sub" / L"upload.txt") == "from the viewer"; }, 8000));
+    CHECK(waitFor([&] { return text(own / L"sub" / L"upload.txt") == "from the viewer"; }, 8000));
+    CHECK(!fs::exists(shared / L"upload.txt"));
     for (const char* escape : {"share:door", "share:..", "share:../outside", "share:nowhere"})
         manager->sendPaths({mine}, false, escape);
     Sleep(1500);
@@ -1538,7 +1560,7 @@ void testSharedFolderAndChat() {
     manager->sendPaths({mine});
     CHECK(session->sendChatFile(photo));
     auto hostSession = pair->host->hostSession();
-    CHECK(waitFor([&] { return fs::exists(hostGot / L"Chat" / L"photo.png"); }, 8000));
+    CHECK(waitFor([&] { return fs::exists(hostGot / L"Chat" / L"photo.png"); }, 8000));  // no shared folder now
     CHECK(readFile(hostGot / L"Chat" / L"photo.png") == png);
     CHECK(waitFor([&] { return hostSession->chat().size() == 1 && hostSession->unreadChat() == 1; }, 3000));
     CHECK(session->chat().size() == 1 && session->chat()[0].file != 0);
@@ -1566,11 +1588,17 @@ void testSharedFolderAndChat() {
     CHECK(!open(pathUtf8(outside)).failed);
     manager->download({pathUtf8(outside / L"secret.txt")});
     CHECK(waitFor([&] { return text(got / L"secret.txt") == "secret"; }, 8000));
+    fs::remove(own / L"upload.txt");
+    manager->sendPaths({mine});  // with the shared folder granted, uploads go to the session folder
+    CHECK(waitFor([&] { return text(own / L"upload.txt") == "from the viewer"; }, 8000));
+    pair->host->hostSession()->setPermissions({true, false, false, true, false, false});
+    CHECK(waitFor([&] { return !session->snapshot().permissions.shared; }, 5000));
     manager->sendPaths({mine});
     CHECK(waitFor([&] { return text(hostGot / L"upload.txt") == "from the viewer"; }, 8000));
     session->disconnect();
     CHECK(waitNoHost(*pair->host));
-    // remove the junction itself, never what it points to
+    // remove the junctions themselves, never what they point to
+    RemoveDirectoryW((own / L"door").c_str());
     RemoveDirectoryW((shared / L"door").c_str());
     CHECK(fs::exists(outside / L"secret.txt"));
 }
@@ -1591,11 +1619,16 @@ protected:
 class FilesWindow : public ui::Window {
 public:
     std::shared_ptr<SessionBase> session;
-    ui::FilesPanel panel{true};
+    bool hostSide = false;  // the panel of the controlled computer, shared folder only
+    ui::FilesPanel viewerPanel{true}, hostPanel{false};
 
 protected:
     void draw(ui::Ui& u) override {
-        panel.draw(u, ui::Rect{0, 0, clientRect().w, clientRect().h}.inset(14), session, true, true, true, hwnd_);
+        const ui::Rect area = ui::Rect{0, 0, clientRect().w, clientRect().h}.inset(14);
+        if (hostSide)
+            hostPanel.draw(u, area, session, false, false, true, hwnd_);
+        else
+            viewerPanel.draw(u, area, session, true, true, true, hwnd_);
     }
 };
 
@@ -1689,8 +1722,7 @@ void testChatView() {
     shot(host, L"chat-host.png");
     // the File panel with both permissions, then on its shared folder tab
     const fs::path shared = tempRoot() / L"view" / L"world";
-    fs::create_directories(shared / L"Foto");
-    writeFileAtomic(shared / L"programma.txt", "x", 1);
+    fs::create_directories(shared);
     pair->host->config().update([&](Settings& s) { s.sharedFolder = pathUtf8(shared); });
     host->setPermissions({true, false, false, true, false, true});
     CHECK(waitFor([&] { return session->snapshot().permissions.shared; }, 5000));
@@ -1726,7 +1758,35 @@ void testChatView() {
         std::printf("    view: %s\n", pathUtf8(tempRoot() / name).c_str());
         window.destroy();
     };
-    files(L"files-shared.png", 295);
+    {
+        FilesWindow owner;
+        owner.session = host;
+        owner.hostSide = true;
+        ui::WindowOptions o;
+        o.width = 360;
+        o.height = 420;
+        o.toolWindow = true;
+        o.noActivate = true;
+        host->setPermissions({true, false, false, false, false, true});
+        Sleep(500);
+        REQUIRE(owner.create(o));
+        SetWindowPos(owner.hwnd(), nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        owner.show(false);
+        const uint64_t end = steadyMs() + 500;
+        while (steadyMs() < end) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            Sleep(10);
+        }
+        CHECK(saveWindow(owner.hwnd(), tempRoot() / L"files-host.png"));
+        std::printf("    view: %s\n", pathUtf8(tempRoot() / L"files-host.png").c_str());
+        owner.destroy();
+        host->setPermissions({true, false, false, true, false, true});
+        Sleep(500);
+    }
+    writeFileAtomic(host->localFolder() / L"per te.txt", "x", 1);
+    fs::create_directories(host->localFolder() / L"Foto");
+    files(L"files-shared.png", 285);
     files(L"files-computer.png", 180);
     shot(session, L"chat-viewer.png");
     session->disconnect();

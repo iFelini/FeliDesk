@@ -1,6 +1,7 @@
 #include "session/session.h"
 
 #include <cctype>
+#include <ctime>
 
 #include "core/log.h"
 #include "files/share.h"
@@ -123,6 +124,48 @@ bool SessionBase::sendChatFile(const fs::path& file) {
     return true;
 }
 
+std::string SessionBase::folderName() const {
+    {
+        std::lock_guard lock(mutex_);
+        if (!folder_.empty()) return folder_;
+    }
+    std::wstring who;
+    for (wchar_t c : widen(peerLabel()))
+        if (c >= 32 && !wcschr(L"<>:\"/\\|?*", c) && who.size() < 40) who += c;
+    while (!who.empty() && (who.back() == L'.' || who.back() == L' ')) who.pop_back();
+    if (who.empty()) who = widen(peerId_);
+    std::tm local{};
+    const time_t now = static_cast<time_t>(unixSeconds());
+    localtime_s(&local, &now);
+    wchar_t when[32];
+    wcsftime(when, 32, L"%Y-%m-%d %H.%M.%S", &local);
+    const std::string name = narrow(std::wstring(when) + L" - " + who);
+    std::lock_guard lock(mutex_);
+    if (folder_.empty()) folder_ = name;
+    return folder_;
+}
+
+bool SessionBase::prepareShare(const fs::path& folder) const {
+    Config& config = services_.config();
+    const fs::path base = config.sharedFolder();
+    if (base.empty() || folder.empty()) return false;
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    if (!files::shareableFolder(base, config.directory())) return false;
+    fs::create_directories(folder, ec);
+    return files::pathInside(folder, base);
+}
+
+fs::path SessionBase::localFolder() const {
+    const fs::path shared = sharedRoot();
+    if (!shared.empty() && prepareShare(shared)) return shared;
+    const auto joined = safeJoin(services_.config().downloadDirectory(), folderName());
+    const fs::path folder = joined ? *joined : services_.config().downloadDirectory();
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    return folder;
+}
+
 std::shared_ptr<files::TransferManager> SessionBase::transfers() const {
     std::lock_guard lock(mutex_);
     return files_;
@@ -147,7 +190,10 @@ void SessionBase::startServices(bool host) {
         return p ? p->buffered(net::Chan::File) : 0;
     };
     Config* config = &services_.config();
-    hooks.downloadDir = [config] { return config->downloadDirectory(); };
+    hooks.downloadDir = [weak, config] {
+        auto self = weak.lock();
+        return self ? self->localFolder() : config->downloadDirectory();
+    };
     hooks.allowed = [weak] {
         auto self = weak.lock();
         if (!self) return false;
@@ -158,12 +204,13 @@ void SessionBase::startServices(bool host) {
         auto self = weak.lock();
         return self && self->effectivePermissions().files;
     };
-    hooks.sharedRoot = [weak, config, host]() -> fs::path {
+    hooks.sharedRoot = [weak]() -> fs::path {
         auto self = weak.lock();
-        return host && self && self->effectivePermissions().shared ? config->sharedFolder() : fs::path();
+        return self ? self->sharedRoot() : fs::path();
     };
-    hooks.shareable = [config](const fs::path& folder) {
-        return files::shareableFolder(folder, config->directory());
+    hooks.shareable = [weak](const fs::path& folder) {
+        auto self = weak.lock();
+        return self && self->prepareShare(folder);
     };
     hooks.changed = [weak] {
         if (auto self = weak.lock()) self->services_.changed();

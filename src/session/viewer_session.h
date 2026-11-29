@@ -75,6 +75,7 @@ public:
 
 protected:
     Permissions effectivePermissions() const override;
+    std::string peerLabel() const override;
     void onPong(int64_t offsetUs, int rttMs) override { receiver_->setClockOffset(offsetUs); }
 
 private:

@@ -38,6 +38,7 @@ public:
     static std::vector<std::wstring> droppedFiles(HDROP drop);
 
 private:
+    void sessionBanner(Ui& ui, const Rect& r, const std::shared_ptr<SessionBase>& session);
     void transfers(Ui& ui, Rect area, files::TransferManager& manager, bool allowed);
     void browser(Ui& ui, Rect area, const std::shared_ptr<files::TransferManager>& manager, HWND owner);
     bool viewer_;
@@ -46,6 +47,7 @@ private:
     std::set<std::string> selected_;
     std::string browsing_;  // folder open in the computer tab
     std::string sharePath_ = "share:";  // folder open in the shared folder tab
+    uint64_t refreshed_ = 0;
 };
 
 }  // namespace fd::ui

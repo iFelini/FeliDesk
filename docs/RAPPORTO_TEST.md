@@ -1,4 +1,24 @@
-# FeliDesk 1.3.1 – rapporto dei test
+# FeliDesk 1.4.0 – rapporto dei test
+
+Data: 29 novembre 2026, un solo computer. **La 1.4.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Una cartella dedicata a ogni sessione; la scheda **Cartella condivisa** mostra solo quella.
+- Cartella condivisa predefinita: non serve configurarla.
+- Riquadro per aprire la cartella della sessione, su entrambi i PC.
+- Corretto: i file di cartelle sincronizzate (cloud) non vengono più nascosti come collegamenti.
+
+## Esito: 22 test, 843 controlli, 0 errori
+Tutta la suite tranne **input-live** e **remote-window** (muovono il mouse), STUN pubblico e le
+prestazioni. `share-and-chat` verifica cartelle di sessione, visibilità limitata, tentativi di uscita
+e destinazione dei file; il pannello File è stato controllato disegnandolo fuori dallo schermo.
+
+Non verificati: il clic sul riquadro (apre Esplora file), file sincronizzati da un servizio cloud
+reale, la pagina Sicurezza e la finestra di richiesta viste a schermo.
+
+---
+
+# Rapporto della versione 1.3.1
 
 Data: 29 novembre 2026. Modifica dell'interfaccia: il pulsante **File** apre schede separate per il
 PC remoto e per la cartella condivisa, secondo i permessi. Eseguiti su questa versione: remote-policy,

@@ -139,7 +139,8 @@ void TransferManager::sendPaths(const std::vector<fs::path>& paths, bool request
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
             for (; !ec && it != end && job->files.size() <= kMaxItems; it.increment(ec)) {
                 const DWORD attributes = GetFileAttributesW(it->path().c_str());
-                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                if (attributes == INVALID_FILE_ATTRIBUTES ||
+                    ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) && isLink(it->path()))) {
                     if (it->is_directory(ec)) it.disable_recursion_pending();
                     continue;
                 }
@@ -845,7 +846,9 @@ void TransferManager::list(uint32_t request, const std::string& path) {
                     const std::wstring name = fd.cFileName;
                     if (name == L"." || name == L".." || (fd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM)) continue;
                     // links could point out of the shared folder: they are not offered
-                    if (inShare && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+                    if (inShare && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                        IsReparseTagNameSurrogate(fd.dwReserved0))
+                        continue;
                     items.push_back({name, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
                                      (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow});
                 } while (items.size() < 20000 && FindNextFileW(h, &fd));

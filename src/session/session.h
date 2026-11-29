@@ -25,6 +25,7 @@ enum class AuthMethod { Ask, Code, Password, Resume };
 struct ResumeGrant {
     Bytes token;
     Permissions permissions;
+    std::string folder{};  // the session folder, kept across a reconnection
 };
 
 // Services the sessions need from the engine. Called on the executor unless noted.
@@ -86,6 +87,11 @@ public:
     int unreadChat() const;
     void markChatRead();
     std::shared_ptr<files::TransferManager> transfers() const;
+    // Every session has its own folder, "date time - name". What arrives goes there; on the
+    // controlled computer it lies inside the shared folder when that permission is granted,
+    // and then it is all the other side sees.
+    std::string folderName() const;
+    fs::path localFolder() const;  // creates it
     net::PeerStats peerStats() const;
     int roundTripMs() const { return rtt_; }
 
@@ -99,6 +105,12 @@ protected:
     void stopServices();
     void heartbeat();                // periodic ping
     virtual Permissions effectivePermissions() const = 0;
+    virtual std::string peerLabel() const = 0;
+    // The session folder inside the shared one while that is granted (host), else empty.
+    virtual fs::path sharedRoot() const { return {}; }
+    // Creates the session folder in the shared one; false if that folder cannot be shared.
+    bool prepareShare(const fs::path& folder) const;
+    mutable std::string folder_;  // guarded by mutex_
     virtual void onPong(int64_t offsetUs, int rttMs) {}
 
     SessionServices& services_;

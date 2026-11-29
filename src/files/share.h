@@ -16,6 +16,10 @@ inline constexpr std::string_view kShareScheme = "share:";
 
 inline bool isSharedPath(std::string_view path) { return path.starts_with(kShareScheme); }
 
+// A junction or symbolic link, which may lead anywhere. Other reparse points, such as files
+// of a synchronised cloud folder, are ordinary files.
+bool isLink(const fs::path& path);
+
 // Picture formats that the chat shows inside the conversation.
 bool isPicture(const fs::path& file);
 

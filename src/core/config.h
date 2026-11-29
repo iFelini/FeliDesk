@@ -122,7 +122,9 @@ public:
     void touchTrusted(const std::string& publicKey);
 
     fs::path downloadDirectory() const;
-    fs::path sharedFolder() const;  // empty if none was chosen
+    // The chosen folder, or "FeliDesk Condivisa" among the documents. Each session that may
+    // use it gets its own folder inside.
+    fs::path sharedFolder() const;
 
 private:
     void load();

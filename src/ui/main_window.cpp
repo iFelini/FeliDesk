@@ -930,32 +930,34 @@ float MainWindow::security(Ui& ui, Rect area) {
         const Permissions p = permissionRows(ui, "sec.default", area, s.defaultPermissions);
         if (!(p == s.defaultPermissions)) {
             config.update([&](Settings& v) { v.defaultPermissions = p; });
-            if (p.shared && !s.defaultPermissions.shared && s.sharedFolder.empty()) chooseSharedFolder(ui);
         }
         area.takeTop(4);
         const fs::path folder = config.sharedFolder();
-        note(ui, area,
-             folder.empty() ? tr(L"Cartella condivisa: nessuna scelta.", L"Shared folder: none chosen.")
-                            : (tr(L"Cartella condivisa: ", L"Shared folder: ") + folder.wstring()));
-        if (!folder.empty() && !files::shareableFolder(folder, config.directory()))
+        note(ui, area, tr(L"Cartella condivisa: ", L"Shared folder: ") + folder.wstring());
+        note(ui, area, tr(L"Ogni sessione ha dentro la sua sottocartella: chi si collega vede solo quella.",
+                          L"Each session has its own folder inside: the other side sees only that one."));
+        std::error_code missing;
+        if (fs::exists(folder, missing) && !files::shareableFolder(folder, config.directory()))
             note(ui, area, tr(L"Questa cartella non è utilizzabile: scegline un'altra.",
                               L"This folder cannot be used: choose another."),
                  Color(0xFF9A9E));
         Rect row = area.takeTop(38, 8);
         const std::wstring choose = tr(L"Scegli cartella", L"Choose folder"), open = tr(L"Apri", L"Open"),
-                           clear = tr(L"Rimuovi", L"Remove");
+                           clear = tr(L"Predefinita", L"Default");
         if (ui.button("sec.share.choose", row.takeLeft(ui.buttonWidth(choose, true, 38), 10), choose,
                       ButtonKind::Ghost, icon::kFolder))
             chooseSharedFolder(ui);
-        if (!folder.empty()) {
-            if (ui.button("sec.share.open", row.takeLeft(ui.buttonWidth(open, false, 38), 10), open,
-                          ButtonKind::Ghost))
-                ui.defer([folder] { App::openPath(folder); });
-            if (ui.button("sec.share.clear", row.takeLeft(ui.buttonWidth(clear, false, 38), 10), clear,
-                          ButtonKind::Ghost)) {
-                config.update([](Settings& v) { v.sharedFolder.clear(); });
-                invalidate();
-            }
+        if (ui.button("sec.share.open", row.takeLeft(ui.buttonWidth(open, false, 38), 10), open, ButtonKind::Ghost))
+            ui.defer([folder] {
+                std::error_code ec;
+                fs::create_directories(folder, ec);
+                App::openPath(folder);
+            });
+        if (!s.sharedFolder.empty() &&
+            ui.button("sec.share.clear", row.takeLeft(ui.buttonWidth(clear, false, 38), 10), clear,
+                      ButtonKind::Ghost)) {
+            config.update([](Settings& v) { v.sharedFolder.clear(); });
+            invalidate();
         }
     }
 
@@ -1014,7 +1016,6 @@ float MainWindow::security(Ui& ui, Rect area) {
         const Permissions p = permissionRows(ui, "sec.unattended.p", area, s.unattendedPermissions);
         if (!(p == s.unattendedPermissions)) {
             config.update([&](Settings& v) { v.unattendedPermissions = p; });
-            if (p.shared && !s.unattendedPermissions.shared && s.sharedFolder.empty()) chooseSharedFolder(ui);
         }
     }
     divider(ui, area);

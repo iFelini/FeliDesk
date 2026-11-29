@@ -38,6 +38,11 @@ Permissions ViewerSession::effectivePermissions() const {
     return p;
 }
 
+std::string ViewerSession::peerLabel() const {
+    std::lock_guard lock(mutex_);
+    return peerName_;
+}
+
 ViewerSnapshot ViewerSession::snapshot() const {
     std::lock_guard lock(mutex_);
     ViewerSnapshot s;

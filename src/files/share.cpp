@@ -39,6 +39,14 @@ bool within(const std::wstring& child, const std::wstring& parent) {
 
 }  // namespace
 
+bool isLink(const fs::path& path) {
+    WIN32_FIND_DATAW found{};
+    HANDLE h = FindFirstFileW(path.c_str(), &found);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FindClose(h);
+    return (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(found.dwReserved0);
+}
+
 bool isPicture(const fs::path& file) {
     const std::wstring ext = file.extension().native();
     for (const wchar_t* known : {L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".webp"})

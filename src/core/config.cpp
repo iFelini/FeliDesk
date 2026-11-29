@@ -318,8 +318,12 @@ fs::path Config::downloadDirectory() const {
 }
 
 fs::path Config::sharedFolder() const {
-    std::lock_guard lock(mutex_);
-    return settings_.sharedFolder.empty() ? fs::path() : utf8Path(settings_.sharedFolder);
+    {
+        std::lock_guard lock(mutex_);
+        if (!settings_.sharedFolder.empty()) return utf8Path(settings_.sharedFolder);
+    }
+    const fs::path documents = knownFolder(FOLDERID_Documents);
+    return documents.empty() ? fs::path() : documents / L"FeliDesk Condivisa";
 }
 
 }  // namespace fd

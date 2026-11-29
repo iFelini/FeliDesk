@@ -187,6 +187,24 @@ std::vector<std::wstring> FilesPanel::droppedFiles(HDROP drop) {
     return out;
 }
 
+// Where this session's files are on this computer; a click opens it.
+void FilesPanel::sessionBanner(Ui& ui, const Rect& r, const std::shared_ptr<SessionBase>& session) {
+    Canvas& c = ui.c;
+    const bool open = ui.clicked("session.open", r);
+    c.fill(r, ui.hovered(r) ? kChipHover : Color(kBlue, 0.14f), 18);
+    c.stroke(r, Color(kBlue, 0.55f), 18);
+    c.path(icon::kFolder, {r.x + 14, r.cy() - 10, 20, 20}, Color(kBlue), 1.6f);
+    c.text(tr(L"Cartella di questa sessione  ·  apri", L"Folder of this session  ·  open"),
+           {r.x + 44, r.y + 7, r.w - 54, 19}, {13, Weight::Medium});
+    c.text(widen(session->folderName()), {r.x + 44, r.y + 27, r.w - 54, 17}, {11, Weight::Light, kTextSoft});
+    if (open) {
+        std::weak_ptr<SessionBase> weak = session;
+        ui.defer([weak] {
+            if (auto s = weak.lock()) App::openPath(s->localFolder());
+        });
+    }
+}
+
 std::string FilesPanel::uploadTarget(const files::TransferManager& manager) const {
     if (tab_ != kShared) return {};
     const std::string path = manager.listing().path;
@@ -198,6 +216,17 @@ void FilesPanel::draw(Ui& ui, const Rect& area, const std::shared_ptr<SessionBas
     Canvas& c = ui.c;
     auto manager = session->transfers();
     Rect body = area;
+    if (manager && (allowed || shared)) sessionBanner(ui, body.takeBottom(52, 10), session);
+    if (manager && !allowed && shared) {
+        // the controlled computer with only the shared folder: files go in through Explorer
+        c.stroke(body.inset(2), kLineStrong, 20, 1, true);
+        c.text(tr(L"Metti nella cartella di questa sessione i file da dare al tuo amico: li vede nella "
+                  L"scheda Cartella condivisa. Quello che carica arriva lì.",
+                  L"Put the files for your friend into this session's folder: they appear in the Shared "
+                  L"folder tab. What gets uploaded arrives there."),
+               body.inset(24), {13.5f, Weight::Light, kTextSoft, Align::Center, Align::Center, true});
+        return;
+    }
     if (!manager || !allowed) {
         c.stroke(body.inset(2), kLineStrong, 20, 1, true);
         c.text(tr(L"L'accesso ai file non è consentito in questa sessione.",
@@ -214,7 +243,7 @@ void FilesPanel::draw(Ui& ui, const Rect& area, const std::shared_ptr<SessionBas
         }
         if (shared) {
             tabs.push_back(kShared);
-            labels.push_back(tr(L"Condivisa", L"Shared"));
+            labels.push_back(tr(L"Cartella condivisa", L"Shared folder"));
         }
         // a permission taken away closes its tab
         const auto found = std::find(tabs.begin(), tabs.end(), tab_);
@@ -227,6 +256,10 @@ void FilesPanel::draw(Ui& ui, const Rect& area, const std::shared_ptr<SessionBas
             if (tab_ != kTransfers) manager->browse(tab_ == kShared ? sharePath_ : browsing_);
             InvalidateRect(ui.window, nullptr, FALSE);
         }
+    }
+    if (tab_ == kShared && steadyMs() - refreshed_ > 3000) {
+        refreshed_ = steadyMs();
+        manager->browse(sharePath_);
     }
     if (tab_ != kTransfers) {
         browser(ui, body, manager, owner);

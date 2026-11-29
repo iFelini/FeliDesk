@@ -96,6 +96,8 @@ private:
     std::unique_ptr<input::RemoteControlScope> control_;
     void trackRemoteControl(bool controlled);
     Permissions announced(Permissions permissions) const;
+    std::string peerLabel() const override;
+    fs::path sharedRoot() const override;
     void reportLayout();
     uint32_t layout_ = 0;  // keyboard layout last told to the viewer
 };

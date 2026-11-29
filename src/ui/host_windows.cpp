@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <thread>
 
-#include "files/share.h"
 #include "input/remote_guard.h"
 #include "ui/app.h"
 #include "ui/strings.h"
@@ -86,19 +85,9 @@ void RequestWindow::draw(Ui& ui) {
     row("req.control", tr(L"Controllare mouse e tastiera", L"Control mouse and keyboard"), permissions_.control);
     row("req.audio", tr(L"Ascoltare l'audio", L"Hear audio"), permissions_.audio);
     row("req.files", tr(L"Accesso al File System", L"File system access"), permissions_.files);
-    {
-        Config& config = App::get().engine().config();
-        const fs::path folder = config.sharedFolder();
-        const bool usable = files::shareableFolder(folder, config.directory());
-        const Rect r = area.takeTop(34, 2);
-        const std::wstring text =
-            tr(L"Cartella condivisa", L"Shared folder") + std::wstring(L"  ·  ") +
-            (usable ? folder.filename().wstring() : tr(L"nessuna scelta", L"none chosen"));
-        c.text(text, {r.x, r.y, r.w - 60, r.h}, {13.5f, Weight::Regular, usable ? kTextSoft : kTextDim});
-        if (!usable) permissions_.shared = false;
-        if (ui.toggle("req.shared", r.right() - 8, r.cy(), permissions_.shared, usable))
-            permissions_.shared = !permissions_.shared, invalidate();
-    }
+    row("req.shared", tr(L"Cartella condivisa (solo quella di questa sessione)",
+                         L"Shared folder (only this session's own)"),
+        permissions_.shared);
     row("req.clip", tr(L"Condividere gli appunti", L"Share the clipboard"), permissions_.clipboard);
     ui.endScroll(area.y - top);
 
@@ -222,7 +211,8 @@ void IndicatorWindow::draw(Ui& ui) {
                           panel_ == panel ? ButtonKind::Light : ButtonKind::Ghost, enabled, badge))
             ui.defer([this, panel] { select(panel); });
     };
-    button("ind.files", icon::kFolder, tr(L"File", L"Files"), Panel::Files, s.permissions.files);
+    button("ind.files", icon::kFolder, tr(L"File", L"Files"), Panel::Files,
+           s.permissions.files || s.permissions.shared);
     button("ind.chat", icon::kChat, tr(L"Chat", L"Chat"), Panel::Chat, true,
            panel_ == Panel::Chat ? 0 : session_->unreadChat());
     button("ind.perms", icon::kShield, tr(L"Permessi", L"Permissions"), Panel::Permissions, true);
@@ -266,7 +256,7 @@ void IndicatorWindow::draw(Ui& ui) {
     } else if (panel_ == Panel::Chat) {
         chat_.draw(ui, body, session_, hwnd_);
     } else {
-        files_.draw(ui, body, session_, s.permissions.files, s.permissions.files, false, hwnd_);
+        files_.draw(ui, body, session_, s.permissions.files, s.permissions.files, s.permissions.shared, hwnd_);
     }
 }
 

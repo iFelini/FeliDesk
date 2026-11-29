@@ -329,7 +329,13 @@ void HostSession::accept(const Permissions& permissions) {
     filesAllowed_ = permissions.files;
     clipboardAllowed_ = permissions.clipboard;
     sharedAllowed_ = permissions.shared;
-    ResumeGrant grant{crypto::randomBytes(32), permissions};
+    // a reconnection goes on in the same session folder
+    if (method_ == AuthMethod::Resume)
+        if (auto previous = services_.findResume(peerKey_); previous && !previous->folder.empty()) {
+            std::lock_guard lock(mutex_);
+            folder_ = previous->folder;
+        }
+    ResumeGrant grant{crypto::randomBytes(32), permissions, folderName()};
     services_.grantResume(peerKey_, grant);
     startServices(true);
     bool hevc = false;
@@ -349,10 +355,23 @@ void HostSession::accept(const Permissions& permissions) {
     FD_INFO("remote session started with {}", peerId_);
 }
 
-// What the viewer is told: the shared folder only counts if there is one that can be used.
+std::string HostSession::peerLabel() const {
+    std::lock_guard lock(mutex_);
+    return peerName_;
+}
+
+// The other side's shared folder is this session's own folder, nothing else.
+fs::path HostSession::sharedRoot() const {
+    if (!sharedAllowed_) return {};
+    const fs::path base = services_.config().sharedFolder();
+    const auto folder = base.empty() ? std::nullopt : safeJoin(base, folderName());
+    return folder ? *folder : fs::path();
+}
+
+// What the viewer is told: the shared folder only counts if it can be used. This also
+// creates the session folder, so that the owner can put files in it straight away.
 Permissions HostSession::announced(Permissions p) const {
-    Config& config = services_.config();
-    p.shared = p.shared && files::shareableFolder(config.sharedFolder(), config.directory());
+    p.shared = p.shared && prepareShare(sharedRoot());
     return p;
 }
 

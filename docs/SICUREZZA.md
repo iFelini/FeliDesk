@@ -52,13 +52,14 @@
 - Nessuna modalità invisibile, nessun servizio di sistema, nessun aggiramento di UAC o blocco schermo.
 
 ## File e appunti
-- **Cartella condivisa:** i percorsi viaggiano in forma relativa (`share:...`); ogni accesso è
-  controllato sul percorso reale del file aperto, quindi `..`, percorsi assoluti e *junction* che
-  escono dalla cartella vengono rifiutati, in lettura e in scrittura. Sono escluse le cartelle di
-  sistema, dei programmi, dei dati delle applicazioni e di FeliDesk, e i dischi interi. Un
-  collegamento fisico (*hard link*) creato da te dentro la cartella resta accessibile.
-- **Allegati della chat:** non richiedono i permessi sui file. Finiscono solo in
-  *Download\FeliDesk\Chat*, un file alla volta, massimo 200 MB; senza conferma arrivano solo
+- **Cartella condivisa:** chi si collega vede soltanto la cartella creata per la sua sessione. I
+  percorsi viaggiano in forma relativa (`share:...`); ogni accesso è controllato sul percorso reale
+  del file aperto, quindi `..`, percorsi assoluti e *junction* che escono dalla cartella vengono
+  rifiutati, in lettura e in scrittura. Come base sono escluse le cartelle di sistema, dei
+  programmi, dei dati delle applicazioni e di FeliDesk, e i dischi interi. Un collegamento fisico
+  (*hard link*) creato da te dentro la cartella resta accessibile.
+- **Allegati della chat:** non richiedono i permessi sui file. Finiscono solo nella
+  sottocartella *Chat* della cartella di sessione, un file alla volta, massimo 200 MB; senza conferma arrivano solo
   immagini fino a 20 MB (al massimo 60 per sessione). L'anteprima usa i decodificatori di Windows.
   Chi controlla da remoto non può accettare allegati né, senza *Accesso al File System*, inviarne
   dal PC controllato.
