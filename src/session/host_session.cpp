@@ -421,6 +421,12 @@ std::optional<POINT> HostSession::viewerPointer() const {
     return state_ == HostState::Active ? viewerAt_ : std::nullopt;
 }
 
+bool HostSession::controlling() const {
+    if (!inputAllowed_) return false;
+    std::lock_guard lock(mutex_);
+    return state_ == HostState::Active;
+}
+
 // Thirty times a second: lets go of the viewer's buttons as the owner takes the mouse, and
 // tells the viewer where the owner's pointer is.
 void HostSession::watchOwner() {
@@ -562,9 +568,10 @@ void HostSession::trackRemoteControl(bool controlled) {
     std::unique_ptr<input::RemoteControlScope> ended;
     {
         std::lock_guard lock(inputGate_);
-        if (controlled && !control_)
+        if (controlled && !control_) {
+            viewerUsed_ = 0;
             control_ = std::make_unique<input::RemoteControlScope>();
-        else if (!controlled)
+        } else if (!controlled)
             ended = std::move(control_);
     }
     // its thread ends here, outside the lock that input delivery takes
@@ -643,7 +650,10 @@ void HostSession::onInput(const uint8_t* data, size_t size, bool motion) {
                               shown_.top + MulDiv(e.y, shown_.bottom - shown_.top - 1, 65535)};
     }
     // the owner has the mouse until it has rested for a while
-    if (input::ownerMouse().active(now) && input::yieldToOwner(e)) return;
+    const bool owners = input::ownerMouse().active(now);
+    if (owners && input::yieldToOwner(e)) return;
+    if (!owners && (type == InputType::MouseMove || type == InputType::MouseButton || type == InputType::Wheel))
+        viewerUsed_ = now;
     injector_.apply(e);
 }
 

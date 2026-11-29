@@ -18,6 +18,7 @@
 #include <objbase.h>
 #include <psapi.h>
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <deque>
@@ -68,6 +69,7 @@ bool gStun = false;
 bool gViews = false;
 bool gSound = false;
 bool gScreen = false;
+bool gPointer = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -2798,7 +2800,7 @@ void testOwnerMouse() {
     const Bytes picture = {255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0};
     const Bytes tinted = ui::tintPointer(picture, 0x2F7BFF);
     CHECK((tinted == Bytes{0xFF, 0x7B, 0x2F, 255, 255, 255, 255, 255, 255, 255, 255, 0}));
-    CHECK(ui::tintPointer(picture, ui::kPausedPointer, 0.5f)[3] == 128);
+    CHECK(ui::tintPointer(picture, ui::kMyPointer, 0.5f)[3] == 128);
 
     // the island never leaves the screen
     const RECT screen{0, 0, 1920, 1040}, left{-1280, 0, 0, 1000};
@@ -2820,6 +2822,120 @@ void testOwnerMouse() {
     CHECK(ui::pushedThrough({2001, 500}, screen, 80) && ui::pushedThrough({-81, 500}, screen, 80));
 }
 
+// The pointer the controlled computer wears. The one of this computer is changed only with
+// --pointer, for a moment.
+void testPointer() {
+    // who has it: the owner while they hold it, else whoever used it last; bright while moving
+    auto use = [](uint64_t now, uint64_t owner, uint64_t viewer, bool isViewer, bool moving) {
+        const ui::PointerUse u = ui::pointerUse(now, owner, viewer);
+        return u.viewer == isViewer && u.moving == moving;
+    };
+    CHECK(use(10000, 0, 0, false, false));
+    CHECK(use(10000, 9000, 0, false, true) && use(10000, 9000, 9500, false, true));
+    CHECK(use(11001, 9000, 0, false, false));
+    CHECK(use(10000, 0, 9000, true, true) && use(12000, 0, 9000, true, false));
+    CHECK(use(20000, 15000, 17000, true, false) && use(20000, 17000, 15000, false, false));
+
+    // FeliDesk's arrow: the tip on the hot spot, filled and edged
+    const video::CursorState arrow = ui::arrowShape(ui::kMyPointer, 0xFFFFFF, 32);
+    auto pixel = [](const video::CursorState& s, int x, int y) {
+        const uint8_t* p = &s.pixels[(static_cast<size_t>(y) * s.width + x) * 4];
+        return std::array<int, 4>{p[2], p[1], p[0], p[3]};  // red, green, blue, alpha
+    };
+    CHECK(arrow.width == 32 && arrow.height == 32 && arrow.pixels.size() == 32 * 32 * 4);
+    CHECK(arrow.hotX == arrow.hotY && arrow.hotX >= 1 && arrow.hotX <= 2);
+    CHECK(pixel(arrow, arrow.hotX, arrow.hotY)[3] > 100);
+    CHECK((pixel(arrow, 6, 12) == std::array<int, 4>{0x2F, 0x7B, 0xFF, 255}));
+    const auto edge = pixel(arrow, 0, 10);
+    CHECK(edge[0] == 255 && edge[1] == 255 && edge[2] == 255 && edge[3] > 150);
+    CHECK(pixel(arrow, 28, 4)[3] == 0 && pixel(arrow, 30, 30)[3] == 0);
+    // what the viewer gets, once coloured there, is that same arrow
+    const video::CursorState neutral = ui::arrowShape(0xFFFFFF, 0x000000, 32);
+    video::CursorState seen = neutral;
+    seen.pixels = ui::tintPointer(neutral.pixels, ui::kMyPointer);
+    CHECK(pixel(seen, 6, 12) == pixel(arrow, 6, 12) && pixel(seen, 0, 10) == pixel(arrow, 0, 10));
+    CHECK(ui::arrowShape(0, 0, 4096).width == 256 && ui::arrowShape(0, 0, 1).width == 16);
+
+    // other pointers: light takes the colour and the dark edge stays...
+    video::CursorState two;
+    two.width = 2;
+    two.height = 1;
+    two.pixels = {255, 255, 255, 255, 0, 0, 0, 255};
+    CHECK((ui::colouredShape(two, 0xFF8A4C).pixels == Bytes{0x4C, 0x8A, 0xFF, 255, 0, 0, 0, 255}));
+    // ... and an all dark one, as the text pointer, is coloured and edged in white
+    video::CursorState bar;
+    bar.width = bar.height = 3;
+    bar.pixels.assign(36, 0);
+    bar.pixels[19] = 255;  // the middle one
+    const video::CursorState coloured = ui::colouredShape(bar, 0xFF8A4C);
+    CHECK((pixel(coloured, 1, 1) == std::array<int, 4>{0xFF, 0x8A, 0x4C, 255}));
+    CHECK((pixel(coloured, 0, 0) == std::array<int, 4>{255, 255, 255, 255}));
+
+    // a Windows cursor made from the picture says the same things back
+    const HCURSOR made = ui::makeCursor(arrow);
+    REQUIRE(made != nullptr);
+    video::CursorState back;
+    CHECK(video::readCursor(made, back));
+    CHECK(back.width == 32 && back.hotX == arrow.hotX && back.hotY == arrow.hotY);
+    const auto inside = pixel(back, 6, 12);
+    CHECK(std::abs(inside[0] - 0x2F) <= 2 && std::abs(inside[1] - 0x7B) <= 2 && inside[2] >= 253);
+    DestroyCursor(made);
+
+    // while a pointer is dressed, whoever watches gets its stand-in (nothing changes here)
+    CURSORINFO now{sizeof now};
+    if (GetCursorInfo(&now) && now.hCursor) {
+        video::MonitorInfo everywhere{};
+        everywhere.rect = {-100000, -100000, 100000, 100000};
+        video::CursorWatcher watcher;
+        video::CursorState watched;
+        watcher.poll(everywhere, watched);
+        video::setCursorStandIns({{now.hCursor, two}});
+        CHECK(watcher.poll(everywhere, watched) && watched.pixels == two.pixels && watched.width == 2);
+        const uint64_t serial = watched.shapeSerial;
+        video::setCursorStandIns({{now.hCursor, two}});  // only brighter: nothing to send again
+        watcher.poll(everywhere, watched);
+        CHECK(watched.shapeSerial == serial);
+        video::setCursorStandIns({});
+        watcher.poll(everywhere, watched);
+        CHECK(watched.shapeSerial != serial);
+    }
+
+    ui::SystemPointer untouched;
+    CHECK(!untouched.wear(ui::kMyPointer, true) && !untouched.worn());
+
+    if (!gPointer) {
+        std::printf("    skipped (run with --pointer; the mouse pointer turns blue and orange for a moment)\n");
+        return;
+    }
+    const HCURSOR system = LoadCursorW(nullptr, IDC_ARROW);
+    video::CursorState before, worn, after;
+    REQUIRE(video::readCursor(system, before));
+    const fs::path marker = tempRoot() / L"pointer.changed";
+    ui::SystemPointer pointer;
+    pointer.enable(marker);
+    CHECK(pointer.wear(ui::kMyPointer, true));
+    CHECK(fs::exists(marker));
+    CHECK(LoadCursorW(nullptr, IDC_ARROW) == system);  // the same handle, another picture
+    CHECK(video::readCursor(system, worn) && worn.pixels != before.pixels);
+    Sleep(600);
+    CHECK(pointer.wear(ui::kOwnerPointer, false));
+    Sleep(600);
+    pointer.takeOff();
+    CHECK(!fs::exists(marker) && !pointer.worn());
+    CHECK(video::readCursor(system, after) && after.pixels == before.pixels);
+    // left changed by a run that ended badly: put back at the next start
+    {
+        ui::SystemPointer broken;
+        broken.enable(marker);
+        CHECK(broken.wear(ui::kMyPointer, true));
+    }
+    ui::SystemPointer next;
+    next.enable(marker);
+    CHECK(!fs::exists(marker));
+    CHECK(video::readCursor(system, after) && after.pixels == before.pixels);
+    video::setCursorStandIns({});
+}
+
 // The viewer is told where the owner's pointer is and when they are using the mouse. Nothing
 // is injected: the owner's movements are fed to the program directly.
 void testOwnerSession() {
@@ -2839,6 +2955,7 @@ void testOwnerSession() {
     auto host = pair->host->hostSession();
     REQUIRE(host != nullptr);
     CHECK(!host->viewerPointer());
+    CHECK(host->controlling() && host->viewerUsedAt() == 0);
     // each calls the other by the name their computer gives itself, or by the one given here
     CHECK(v->remoteName() == "Host di prova" && host->remoteName() == "Viewer di prova");
     pair->host->config().upsertDevice({pair->viewer->myId(), "Viewer di prova", "Marco", "", false, 0});
@@ -2860,6 +2977,7 @@ void testOwnerSession() {
             CHECK(waitFor([&] { return host->viewerPointer().has_value(); }, 1000));
             const auto at = host->viewerPointer();
             CHECK(at && std::abs(at->x - here.x) <= 2 && std::abs(at->y - here.y) <= 2);
+            CHECK(host->viewerUsedAt() == 0);  // held back: the pointer stays the owner's
         }
     }
     LASTINPUTINFO before{sizeof before, 0}, after{sizeof after, 0};
@@ -3057,6 +3175,10 @@ void testOwnerViews() {
         refresh(200);
         ui::Rect pill = window.toolbarRect();
         CHECK(pill.w < 120);
+        // a short drag, ending over the pill as with a real mouse, must not open it
+        drag(pill.cx(), pill.cy(), pill.cx() + 90, pill.cy() + 60);
+        CHECK(window.toolbarRect().w < 120 && std::abs(window.toolbarRect().cx() - (pill.cx() + 90)) < 2);
+        pill = window.toolbarRect();
         drag(pill.cx(), pill.cy(), w - 3, 3);
         pill = window.toolbarRect();
         CHECK(pill.w < 120 && std::abs(pill.right() - (w - 10)) < 1 && std::abs(pill.y - 10) < 1);
@@ -3175,6 +3297,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--views") gViews = true;
         else if (a == L"--sound") gSound = true;
         else if (a == L"--screen") gScreen = true;
+        else if (a == L"--pointer") gPointer = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }
@@ -3212,6 +3335,7 @@ int wmain(int argc, wchar_t** argv) {
         {"owner-mouse", testOwnerMouse},
         {"owner-session", testOwnerSession},
         {"owner-views", testOwnerViews},
+        {"pointer", testPointer},
         {"news", testNews},
         {"shortcuts", testShortcuts},
         {"remote-window", testRemoteWindow},

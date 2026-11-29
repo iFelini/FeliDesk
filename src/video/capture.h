@@ -2,6 +2,8 @@
 // duplication is unavailable (some virtual displays, remote desktop sessions, old drivers).
 #pragma once
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "video/d3d.h"
 
@@ -37,6 +39,13 @@ struct CursorState {
     Bytes pixels;  // BGRA, straight alpha
 };
 
+// The picture of a cursor: pixels, size and hot spot.
+bool readCursor(HCURSOR cursor, CursorState& state);
+
+// While FeliDesk dresses pointers of this computer in its own colours: the picture that is
+// watched for each of those instead. An empty list ends it.
+void setCursorStandIns(std::vector<std::pair<HCURSOR, CursorState>> standIns);
+
 // Polls the system cursor. The shape is re-read only when the cursor handle changes.
 class CursorWatcher {
 public:
@@ -45,6 +54,7 @@ public:
 
 private:
     HCURSOR last_ = nullptr;
+    uint64_t standIns_ = 0;  // which set of stand-ins the shape was read with
 };
 
 }  // namespace fd::video

@@ -4,6 +4,7 @@
 #include "input/keyboard.h"
 #include "session/viewer_session.h"
 #include "ui/panels.h"
+#include "ui/system_pointer.h"
 #include "video/convert.h"
 
 namespace fd::ui {
@@ -11,7 +12,6 @@ namespace fd::ui {
 // Two pointers share the remote screen: each has its colour.
 inline constexpr uint32_t kMyPointer = 0x2F7BFF;     // yours: blue
 inline constexpr uint32_t kOwnerPointer = 0xFF8A4C;  // the owner's: orange
-inline constexpr uint32_t kPausedPointer = 0x8E8E98;
 
 // A pointer picture (BGRA, straight alpha) in a colour: what was light takes the colour and
 // what was dark turns white, so any shape keeps its outline.

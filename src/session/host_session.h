@@ -42,6 +42,9 @@ public:
     // Where the viewer's mouse points on this desktop, whether or not it may move the
     // pointer right now. Nothing until it has moved, or without the control permission.
     std::optional<POINT> viewerPointer() const;
+    bool controlling() const;  // an active session whose viewer may use mouse and keyboard
+    // when the viewer's mouse last moved this computer's pointer, 0 if never
+    uint64_t viewerUsedAt() const { return viewerUsed_; }
     std::string ownName() const { return services_.config().settings().deviceName; }
     bool ended() const { return snapshot().state == HostState::Ended; }
 
@@ -113,6 +116,7 @@ private:
     std::string ownerSent_;
     RECT shown_{};  // the monitor being shown; guarded by mutex_
     std::optional<POINT> viewerAt_;  // guarded by mutex_
+    std::atomic<uint64_t> viewerUsed_{0};
     void reportApps();
     void applyMix(const Json& message);
     uint32_t layout_ = 0;  // keyboard layout last told to the viewer

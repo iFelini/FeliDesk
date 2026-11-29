@@ -32,6 +32,7 @@ public:
     bool active(uint64_t now) const;
     // Where the owner left the pointer (physical desktop pixels).
     std::optional<POINT> position() const;
+    uint64_t lastUse() const;  // when the owner last used it, 0 if not since the watching began
     void reset(std::optional<POINT> pointer);  // where the pointer is as the watching begins
 
 private:

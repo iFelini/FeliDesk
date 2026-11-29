@@ -29,11 +29,12 @@ private:
 };
 
 // A pointer with a name, drawn over the desktop for the owner alone: the mouse goes through
-// it and it is left out of what the viewer receives.
+// it and it is left out of what the viewer receives. Beside the system pointer, which already
+// has its colour, only the name is drawn.
 class PointerMark : public Window {
 public:
     PointerMark(uint32_t colour, bool outOfCapture = true) : colour_(colour), outOfCapture_(outOfCapture) {}
-    void place(POINT desktop, const std::wstring& name, bool dimmed);
+    void place(POINT desktop, const std::wstring& name, bool dimmed, bool arrow = true);
     void conceal();
 
 protected:
@@ -44,13 +45,14 @@ private:
     const uint32_t colour_;
     const bool outOfCapture_;
     std::wstring name_;
-    bool dimmed_ = false;
+    bool dimmed_ = false, arrow_ = true;
     POINT at_{LONG_MIN, LONG_MIN};
 };
 
 class IndicatorWindow : public Window {
 public:
     explicit IndicatorWindow(std::shared_ptr<HostSession> session);
+    ~IndicatorWindow() override;
     void open();
     void refresh();
     const std::shared_ptr<HostSession>& session() const { return session_; }

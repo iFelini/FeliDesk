@@ -226,7 +226,7 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
     if (!owner.known) return;  // an older version on the other side
     if (inside(owner.x, owner.y)) {
         const float x = video_.x + owner.x * kx, y = video_.y + owner.y * ky;
-        const float opacity = owner.active ? 1.0f : 0.7f;
+        const float opacity = owner.active ? 1.0f : kFadedPointer;
         const Rect arrow{x - 4.6f, y - 2.3f, 27, 27};  // the tip of the drawing lies on the spot
         c.path("M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z", arrow, Color(kOwnerPointer, opacity),
                1, true);
@@ -237,7 +237,7 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
     const float nameW = c.textWidth(ownerName, 12, Weight::Medium), meW = c.textWidth(tr(L"Tu", L"You"), 12, Weight::Medium);
     const Rect legend{12, clientRect().h - 42, meW + nameW + 68, 30};
     c.fill(legend, Color(kPanel, 0.85f), 15);
-    c.circle(legend.x + 16, legend.cy(), 5, Color(paused ? kPausedPointer : kMyPointer));
+    c.circle(legend.x + 16, legend.cy(), 5, Color(kMyPointer, paused ? kFadedPointer : 1.0f));
     c.text(tr(L"Tu", L"You"), {legend.x + 26, legend.y, meW + 4, legend.h}, {12, Weight::Medium});
     c.circle(legend.x + meW + 42, legend.cy(), 5, Color(kOwnerPointer));
     c.text(ownerName, {legend.x + meW + 52, legend.y, nameW + 4, legend.h}, {12, Weight::Medium});
@@ -325,13 +325,14 @@ void SessionWindow::toolbar(Ui& ui, const ViewerSnapshot& s) {
     const bool multi = s.monitors.size() > 1;
     const float step = kBarStep;
     barItems_ = 11 + (multi ? 1 : 0);
-    const bool dragged = barHeld_ && barMoved_;
     if (collapsed_) {
         const Rect pill = toolbarRect();
         chrome_.push_back(pill);
         c.fill(pill, Color(kPanel, 0.88f), 14);
         c.stroke(pill, kLineStrong, 14);
-        if (ui.clicked("bar.expand", pill) && !dragged) {
+        // The pill follows the mouse, so a drag ends over it too: only a press that did not
+        // move opens it. barMoved_ lasts until the next press.
+        if (ui.clicked("bar.expand", pill) && !barMoved_) {
             collapsed_ = false;
             invalidate();
         }
@@ -990,36 +991,9 @@ bool SessionWindow::onRemoteKey(const KBDLLHOOKSTRUCT& key, bool down) {
 HCURSOR SessionWindow::remoteCursor(const video::CursorState& cursor, bool paused) {
     if (cursor.pixels.empty()) return LoadCursorW(nullptr, IDC_ARROW);
     if (cursor_ && cursor.shapeSerial == cursorSerial_ && paused == cursorPaused_) return cursor_;
-    const Bytes tinted = tintPointer(cursor.pixels, paused ? kPausedPointer : kMyPointer, paused ? 0.6f : 1.0f);
-    BITMAPV5HEADER header{};
-    header.bV5Size = sizeof header;
-    header.bV5Width = cursor.width;
-    header.bV5Height = -cursor.height;
-    header.bV5Planes = 1;
-    header.bV5BitCount = 32;
-    header.bV5Compression = BI_BITFIELDS;
-    header.bV5RedMask = 0x00FF0000;
-    header.bV5GreenMask = 0x0000FF00;
-    header.bV5BlueMask = 0x000000FF;
-    header.bV5AlphaMask = 0xFF000000;
-    void* bits = nullptr;
-    HDC dc = GetDC(nullptr);
-    HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO*>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
-    ReleaseDC(nullptr, dc);
-    HBITMAP mask = CreateBitmap(cursor.width, cursor.height, 1, 1, nullptr);
-    HCURSOR created = nullptr;
-    if (color && mask && bits) {
-        memcpy(bits, tinted.data(), tinted.size());
-        ICONINFO info{};
-        info.fIcon = FALSE;
-        info.xHotspot = static_cast<DWORD>(cursor.hotX);
-        info.yHotspot = static_cast<DWORD>(cursor.hotY);
-        info.hbmMask = mask;
-        info.hbmColor = color;
-        created = CreateIconIndirect(&info);
-    }
-    if (color) DeleteObject(color);
-    if (mask) DeleteObject(mask);
+    video::CursorState shape = cursor;
+    shape.pixels = tintPointer(cursor.pixels, kMyPointer, paused ? kFadedPointer : 1.0f);
+    const HCURSOR created = makeCursor(shape);
     if (!created) return LoadCursorW(nullptr, IDC_ARROW);
     if (cursor_) {
         SetCursor(created);

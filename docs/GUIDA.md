@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.10.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.10.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.11.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.11.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -99,10 +99,18 @@ In alto compare sempre l'**indicatore rosso**, con:
 
 Anche chi è collegato può spostarlo, ma non ridurlo né riaprirlo.
 
-**Dove punta chi è collegato:** sul PC controllato compare un puntatore **blu** con il suo nome,
-e uno **arancione** con il tuo dove avevi lasciato il mouse. Li vedi solo tu: non entrano
-nell'immagine inviata e i clic li attraversano. Il nome è quello che hai dato a quel computer in
-**Dispositivi**, altrimenti il *Nome di questo computer* impostato sull'altro PC.
+**I due puntatori:** quando chi è collegato ha il permesso di controllo, il puntatore di Windows di
+questo PC diventa la freccia di FeliDesk, con il colore e il nome di chi la sta usando: **arancione**
+tu, **blu** l'altra persona. È di colore **acceso** mentre si muove e **sbiadito** dopo due secondi
+fermo. Dell'altra persona vedi la freccia sbiadita nel punto in cui ha lasciato il suo mouse. Nomi e
+frecce aggiuntive li vedi solo tu: non entrano nell'immagine inviata e i clic li attraversano. Il nome
+è quello che hai dato a quel computer in **Dispositivi**, altrimenti il *Nome di questo computer*
+impostato sull'altro PC.
+
+Anche le altre forme del puntatore (testo, mano, ridimensionamento) prendono lo stesso colore; quelle
+animate di attesa restano di Windows, come i puntatori disegnati da giochi e altri programmi. Alla
+fine della sessione tornano quelli di prima. Se FeliDesk viene chiuso di forza durante una sessione, i
+puntatori colorati restano fino al suo avvio successivo (o finché esci da Windows).
 
 **Precedenza al tuo mouse:** appena muovi il mouse, clicchi o usi la rotellina, il mouse di chi è
 collegato viene ignorato finché il tuo non resta fermo per due secondi (la sua tastiera continua a
@@ -110,8 +118,8 @@ funzionare). Un tremolio di uno o due pixel non conta. Vale per mouse e touchpad
 i movimenti fatti da altri programmi, per esempio un altro software di controllo remoto, non contano.
 
 **Per chi si collega:** il proprio puntatore è **blu**, quello del proprietario **arancione** con il
-nome del suo computer, nel punto in cui lo ha lasciato. Mentre il proprietario usa il mouse il tuo
-diventa grigio e compare un avviso. Servono entrambi i PC con la versione 1.9.0 o successiva.
+nome del suo computer, nel punto in cui lo ha lasciato. Il puntatore in uso è acceso, quello fermo
+sbiadito: mentre il proprietario usa il mouse il tuo si sbiadisce e compare un avviso. Servono entrambi i PC con la versione 1.9.0 o successiva.
 
 Anche la **barra di chi si collega** si trascina da un punto libero (compaiono i sei puntini) e si
 aggancia ai bordi della finestra, sia aperta sia ridotta.

@@ -46,6 +46,10 @@
   pillola, sempre visibile e dentro lo schermo. Chi è collegato può spostarlo, ma non ridurlo.
 - I puntatori con i nomi mostrati sul PC controllato sono esclusi dall'immagine inviata e non
   intercettano il mouse.
+- Mentre il controllo è consentito, FeliDesk sostituisce temporaneamente i puntatori di sistema di
+  Windows con le versioni colorate (`SetSystemCursor`, senza scrivere nel registro) e li ripristina alla
+  fine. Un file `pointer.changed` nella cartella dei dati segnala la modifica: se esiste all'avvio, i
+  puntatori vengono ripristinati. Chi guarda riceve le forme originali.
 - Il mouse del proprietario ha la precedenza: finché lo usa, e per due secondi dopo, movimenti, clic
   e rotellina di chi è collegato vengono ignorati. Non è una misura contro un utente ostile con la
   tastiera: per fermarlo ci sono *Disconnetti* e Ctrl+Alt+F12.

@@ -1,4 +1,26 @@
-# FeliDesk 1.10.0 – rapporto dei test
+# FeliDesk 1.11.0 – rapporto dei test
+
+Data: 29 novembre 2026, un solo computer. **La 1.11.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Puntatore di Windows del PC controllato sostituito dalla freccia di FeliDesk, acceso o sbiadito.
+- La barra ridotta di chi si collega non si apre più dopo un trascinamento.
+
+## Esito: 39 voci, 1113 controlli, 0 errori, viste comprese
+`pointer` (chi ha il mouse e quando è acceso, disegno della freccia, colori delle altre forme, forma
+inviata a chi guarda) e `owner-views`: il nuovo controllo sul trascinamento della barra ridotta,
+con il rilascio sopra la barra, fallisce con il codice della 1.10.0 e passa con quello nuovo.
+Le viste sono disegnate fuori dallo schermo; le prove video mostrano invece in alto a sinistra la loro
+finestra con rettangoli in movimento. Saltati quelli che muovono il mouse, il suono, lo STUN pubblico, le
+prestazioni, il controllo sul ritorno del controllo dopo la pausa (mouse in uso) e **la prova del
+puntatore vero** (`--pointer`), che cambia per un momento quello del PC.
+
+**Non verificati:** il cambio e il ripristino dei puntatori di Windows, il loro aspetto sullo schermo
+e visto da chi è collegato, il ripristino dopo una chiusura forzata, DPI diversi da 100%.
+
+---
+
+# Rapporto della versione 1.10.0
 
 Data: 29 novembre 2026, un solo computer. **La 1.10.0 non è ancora stata provata tra due PC.**
 
@@ -11,7 +33,8 @@ Data: 29 novembre 2026, un solo computer. **La 1.10.0 non è ancora stata provat
 `owner-mouse` (regole di aggancio comprese), `owner-session` (nomi, punto indicato da chi è
 collegato) e `owner-views` (barra trascinata nell'angolo e sul bordo, pillola trascinata senza
 aprirsi e poi aperta; indicatore ridotto e riaperto, sei puntini al passaggio; proprietà dei
-puntatori). Le finestre sono rimaste fuori dallo schermo perché era aperto un gioco. Saltati quelli
+puntatori). Le viste sono rimaste fuori dallo schermo perché era aperto un gioco;
+le prove video hanno però mostrato la loro finestra con rettangoli in movimento. Saltati quelli
 che muovono il mouse, il suono, lo STUN pubblico, le prestazioni e gli appunti (contenevano dati
 non testuali). Nell'ultimo giro sono saltati anche i due controlli sul ritorno del controllo dopo la
 pausa, perché il mouse del PC era in uso: erano passati nel giro precedente, con lo stesso codice

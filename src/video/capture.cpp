@@ -1,6 +1,8 @@
 #include "video/capture.h"
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 
 #include "core/log.h"
 
@@ -125,6 +127,26 @@ private:
     uint64_t lastCapture_ = 0, lastHash_ = 0;
 };
 
+std::mutex gStandInMutex;
+std::vector<std::pair<HCURSOR, CursorState>> gStandIns;
+std::atomic<uint64_t> gStandInSet{0};
+
+bool standInFor(HCURSOR cursor, CursorState& state) {
+    std::lock_guard lock(gStandInMutex);
+    for (const auto& [handle, shape] : gStandIns) {
+        if (handle != cursor) continue;
+        state.width = shape.width;
+        state.height = shape.height;
+        state.hotX = shape.hotX;
+        state.hotY = shape.hotY;
+        state.pixels = shape.pixels;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 // Renders a cursor over black and over white to recover its colour and transparency.
 bool readCursor(HCURSOR cursor, CursorState& state) {
     ICONINFO info{};
@@ -183,7 +205,14 @@ bool readCursor(HCURSOR cursor, CursorState& state) {
     return ok;
 }
 
-}  // namespace
+void setCursorStandIns(std::vector<std::pair<HCURSOR, CursorState>> standIns) {
+    std::lock_guard lock(gStandInMutex);
+    // the same pointers again (brighter, fainter): nothing changes for whoever watches
+    const bool same = std::equal(standIns.begin(), standIns.end(), gStandIns.begin(), gStandIns.end(),
+                                 [](const auto& a, const auto& b) { return a.first == b.first; });
+    gStandIns = std::move(standIns);
+    if (!same) ++gStandInSet;
+}
 
 std::unique_ptr<ScreenCapture> ScreenCapture::create(const MonitorInfo& monitor, bool forceGdi) {
     if (!forceGdi) {
@@ -208,9 +237,11 @@ bool CursorWatcher::poll(const MonitorInfo& monitor, CursorState& state) {
     state.visible = visible;
     state.x = x;
     state.y = y;
-    if (ci.hCursor && ci.hCursor != last_) {
+    const uint64_t set = gStandInSet;
+    if (ci.hCursor && (ci.hCursor != last_ || set != standIns_)) {
+        standIns_ = set;
         CursorState shape = state;
-        if (readCursor(ci.hCursor, shape)) {
+        if (standInFor(ci.hCursor, shape) || readCursor(ci.hCursor, shape)) {
             shape.shapeSerial = state.shapeSerial + 1;
             state = std::move(shape);
             changed = true;

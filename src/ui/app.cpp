@@ -74,6 +74,7 @@ int App::run(const AppOptions& options) {
         return 0;
     }
     logInit(options_.dataDirectory / L"felidesk.log");
+    systemPointer().enable(options_.dataDirectory / L"pointer.changed");
     // The identity key is tied to this Windows account. A portable copy moved to another
     // PC (or a damaged file) needs a new identity, but only with the user's consent.
     const fs::path identity = options_.dataDirectory / L"identity.bin";
@@ -186,6 +187,7 @@ int App::run(const AppOptions& options) {
     sessions_.clear();
     request_.reset();
     indicator_.reset();
+    systemPointer().takeOff();
     main_.reset();
     engine_->shutdown();
     engine_.reset();
@@ -249,7 +251,10 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_QUERYENDSESSION:
             return TRUE;
         case WM_ENDSESSION:
-            if (w) engine_->shutdown();
+            if (w) {
+                systemPointer().takeOff();
+                engine_->shutdown();
+            }
             return 0;
         case WM_CLOSE:
             quit();  // used by the installer to close a running copy

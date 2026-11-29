@@ -138,10 +138,11 @@ void RequestWindow::draw(Ui& ui) {
     if (!armed) ui.animate();
 }
 
-void PointerMark::place(POINT desktop, const std::wstring& name, bool dimmed) {
-    const bool changed = name != name_ || dimmed != dimmed_;
+void PointerMark::place(POINT desktop, const std::wstring& name, bool dimmed, bool arrow) {
+    const bool changed = name != name_ || dimmed != dimmed_ || arrow != arrow_;
     name_ = name;
     dimmed_ = dimmed;
+    arrow_ = arrow;
     if (!hwnd()) {
         WindowOptions o;
         o.title = L"FeliDesk";
@@ -171,11 +172,13 @@ void PointerMark::conceal() {
 
 void PointerMark::draw(Ui& ui) {
     Canvas& c = ui.c;
-    const float opacity = dimmed_ ? 0.6f : 1.0f;
-    const char* arrow = "M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z";
-    const Rect r{1.4f, 1.7f, 27, 27};
-    c.path(arrow, r, Color(colour_, opacity), 1, true);
-    c.path(arrow, r, Color(kWhite, opacity), 1.6f);
+    const float opacity = dimmed_ ? kFadedPointer : 1.0f;
+    if (arrow_) {
+        const char* arrow = "M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z";
+        const Rect r{1.4f, 1.7f, 27, 27};
+        c.path(arrow, r, Color(colour_, opacity), 1, true);
+        c.path(arrow, r, Color(kWhite, opacity), 1.6f);
+    }
     const float w = std::min(clientRect().w - 24, c.textWidth(name_, 11.5f, Weight::SemiBold) + 18);
     const Rect tag{20, 27, w, 20};
     c.fill(tag, Color(colour_, opacity), 10);
@@ -220,25 +223,37 @@ void IndicatorWindow::open() {
     show(false);
 }
 
-// On the controlled screen: where the person connected points, and, once their movements
-// have taken the pointer elsewhere, where the owner had left it.
+// On the controlled screen: the system pointer wears the colour of whoever uses it, with their
+// name beside it, and the other one is shown faded where they left theirs.
 void IndicatorWindow::updateMarks() {
-    const auto viewer = session_->viewerPointer();
-    if (!viewer) {
+    if (!confined_ || !session_->controlling()) {
+        systemPointer().takeOff();
         viewerMark_.conceal();
         ownerMark_.conceal();
         return;
     }
-    const bool active = input::ownerMouse().active(steadyMs());
-    viewerMark_.place(*viewer, widen(session_->remoteName()), active);
-    const auto owner = input::ownerMouse().position();
-    POINT now{};
-    GetCursorPos(&now);
-    if (!active && owner && (std::abs(owner->x - now.x) > 12 || std::abs(owner->y - now.y) > 12))
-        ownerMark_.place(*owner, widen(session_->ownName()), false);
+    // the times first: read after the clock, a use just made would seem to lie ahead
+    const uint64_t ownerUsed = input::ownerMouse().lastUse(), viewerUsed = session_->viewerUsedAt();
+    const PointerUse use = pointerUse(steadyMs(), ownerUsed, viewerUsed);
+    const bool worn = systemPointer().wear(use.viewer ? kMyPointer : kOwnerPointer, use.moving);
+    const std::wstring viewerName = widen(session_->remoteName()), ownName = widen(session_->ownName());
+    PointerMark& holder = use.viewer ? viewerMark_ : ownerMark_;
+    PointerMark& other = use.viewer ? ownerMark_ : viewerMark_;
+    CURSORINFO pointer{sizeof pointer};
+    const bool shown = GetCursorInfo(&pointer) && (pointer.flags & CURSOR_SHOWING);
+    if (shown)
+        holder.place(pointer.ptScreenPos, use.viewer ? viewerName : ownName, !use.moving, !worn);
     else
-        ownerMark_.conceal();
+        holder.conceal();
+    const auto left = use.viewer ? input::ownerMouse().position() : session_->viewerPointer();
+    if (left && (!shown || std::abs(left->x - pointer.ptScreenPos.x) > 12 ||
+                 std::abs(left->y - pointer.ptScreenPos.y) > 12))
+        other.place(*left, use.viewer ? ownName : viewerName, true);
+    else
+        other.conceal();
 }
+
+IndicatorWindow::~IndicatorWindow() { systemPointer().takeOff(); }
 
 void IndicatorWindow::rememberPlace() const {
     RECT r{};

@@ -123,6 +123,11 @@ std::optional<POINT> OwnerMouse::position() const {
     return owner_;
 }
 
+uint64_t OwnerMouse::lastUse() const {
+    std::lock_guard lock(mutex_);
+    return ever_ ? used_ : 0;
+}
+
 void OwnerMouse::reset(std::optional<POINT> pointer) {
     std::lock_guard lock(mutex_);
     pointer_ = owner_ = pointer;

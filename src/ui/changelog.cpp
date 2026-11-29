@@ -6,6 +6,18 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.11.0",
+         {{L"Durante una sessione con controllo, sul PC controllato il puntatore di Windows diventa la freccia di "
+           L"FeliDesk col colore di chi lo usa: arancione il proprietario, blu chi è collegato.",
+           L"While somebody may control it, the controlled computer's Windows pointer becomes FeliDesk's arrow in "
+           L"the colour of whoever uses it: orange the owner, blue the person connected."},
+          {L"Il puntatore in uso è di colore acceso, quello fermo è sbiadito.",
+           L"The pointer in use is bright, a resting one is faded."}},
+         {{L"La barra ridotta di chi si collega non si apre più dopo averla trascinata.",
+           L"The viewer's folded toolbar no longer opens after being dragged."},
+          {L"Il puntatore in pausa resta del suo colore, sbiadito, invece di diventare grigio.",
+           L"A paused pointer keeps its colour, faded, instead of turning grey."}},
+         {}},
         {"1.10.0",
          {{L"Il riquadro sul PC controllato e la barra di chi si collega si trascinano e si agganciano ai bordi.",
            L"The panel on the controlled computer and the viewer's toolbar can be dragged and snap to the edges."},
