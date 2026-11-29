@@ -8,6 +8,15 @@
 
 namespace fd::ui {
 
+// Two pointers share the remote screen: each has its colour.
+inline constexpr uint32_t kMyPointer = 0x2F7BFF;     // yours: blue
+inline constexpr uint32_t kOwnerPointer = 0xFF8A4C;  // the owner's: orange
+inline constexpr uint32_t kPausedPointer = 0x8E8E98;
+
+// A pointer picture (BGRA, straight alpha) in a colour: what was light takes the colour and
+// what was dark turns white, so any shape keeps its outline.
+Bytes tintPointer(const Bytes& pixels, uint32_t rgb, float opacity = 1.0f);
+
 class SessionWindow : public Window {
 public:
     explicit SessionWindow(std::shared_ptr<ViewerSession> session);
@@ -47,7 +56,10 @@ private:
     void installKeyboardHook(bool on);
     static LRESULT CALLBACK keyboardProc(int code, WPARAM wParam, LPARAM lParam);
     bool onRemoteKey(const KBDLLHOOKSTRUCT& key, bool down);
-    HCURSOR remoteCursor(const video::CursorState& cursor);
+    HCURSOR remoteCursor(const video::CursorState& cursor, bool paused);
+    void pointers(Ui& ui, const ViewerSnapshot& s);
+    bool cursorPaused_ = false;
+    uint64_t seenOwner_ = 0;
 
     std::shared_ptr<ViewerSession> session_;
     std::shared_ptr<std::atomic<bool>> framePending_ = std::make_shared<std::atomic<bool>>(false);

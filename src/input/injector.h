@@ -23,6 +23,7 @@ public:
     void setMonitor(const RECT& desktopRect);
     void apply(const InputEvent& event);
     void releaseAll();
+    void releaseButtons();  // keys stay as they are
     bool buttonsHeld() const {
         std::lock_guard lock(mutex_);
         return buttons_ != 0;
@@ -42,6 +43,10 @@ private:
     std::set<uint32_t> keys_;  // scan | extended << 16 | vk << 17
     unsigned buttons_ = 0;
 };
+
+// What the viewer may still do with the mouse while its owner is using it: nothing but let
+// go of a button, where the pointer is. True if the event must be dropped.
+bool yieldToOwner(InputEvent& event);
 
 // Converts a position on the monitor (0..65535) to SendInput absolute virtual desktop units.
 POINT toAbsolute(const RECT& monitor, const RECT& virtualDesktop, uint16_t x, uint16_t y);

@@ -4,6 +4,10 @@
 #pragma once
 #include <windows.h>
 
+#include <cstdint>
+#include <mutex>
+#include <optional>
+
 namespace fd::input {
 
 // Held by an incoming session while its viewer may use mouse and keyboard.
@@ -14,6 +18,32 @@ public:
     RemoteControlScope(const RemoteControlScope&) = delete;
     RemoteControlScope& operator=(const RemoteControlScope&) = delete;
 };
+
+// Whether the person at this computer is using the mouse, judged from what its own devices
+// do. While they are, and until the mouse has rested for kHoldMs, they have it to
+// themselves. Movements and clicks made by programs (the remote viewer included) do not
+// count.
+class OwnerMouse {
+public:
+    static constexpr uint64_t kHoldMs = 2000;
+    static constexpr int kMinTravel = 3;  // pixels: a sensor trembling on the desk is not use
+    // One event of the system pointer: its message and where it takes the pointer.
+    void event(bool injected, UINT message, POINT at, uint64_t now);
+    bool active(uint64_t now) const;
+    // Where the owner left the pointer (physical desktop pixels).
+    std::optional<POINT> position() const;
+    void reset(std::optional<POINT> pointer);  // where the pointer is as the watching begins
+
+private:
+    mutable std::mutex mutex_;
+    std::optional<POINT> pointer_, owner_;
+    uint64_t used_ = 0, window_ = 0;
+    bool ever_ = false;
+    int travel_ = 0;
+};
+
+// Fed while remote control is active.
+OwnerMouse& ownerMouse();
 
 bool remoteControlActive();
 

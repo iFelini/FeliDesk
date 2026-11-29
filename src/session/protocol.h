@@ -43,6 +43,11 @@ enum class InputType : uint8_t { MouseMove = 1, MouseButton = 2, Wheel = 3, Key 
 //   viewer: {"t":"mix","apps":[{"id":"x.exe","volume":0..1,"muted":bool}]}  the whole choice
 //   host:   {"t":"apps","list":[{"id":"x.exe","name":"X","active":bool}]}
 // It only changes what is sent to the viewer.
+//
+// The owner's mouse (control channel, host to a viewer allowed to control):
+//   {"t":"owner","active":bool,"x":int,"y":int}  where the owner left the pointer, in pixels
+//   of the monitor being shown; "active" while the owner is using it, when the viewer's
+//   mouse is ignored.
 struct InputEvent {
     uint8_t type;   // InputType
     uint8_t flags;  // kInput*

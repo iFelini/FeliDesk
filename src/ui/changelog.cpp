@@ -6,6 +6,18 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.9.0",
+         {{L"Mentre il proprietario usa il mouse, chi è collegato aspetta che resti fermo per due secondi.",
+           L"While the owner uses the mouse, the person connected waits until it rests for two seconds."},
+          {L"Chi si collega vede due cursori distinti: il proprio blu e quello del proprietario arancione.",
+           L"Whoever connects sees two pointers: their own in blue and the owner's in orange."},
+          {L"Il riquadro sul PC controllato si può ridurre a una piccola pillola.",
+           L"The panel on the controlled computer can be reduced to a small pill."}},
+         {{L"Il riquadro sul PC controllato è rotondo, resta sempre dentro lo schermo e si sposta su un altro "
+           L"schermo trascinandolo.",
+           L"The panel on the controlled computer is round, always stays on screen and can be dragged to "
+           L"another screen."}},
+         {}},
         {"1.8.0",
          {{L"Dopo ogni aggiornamento, questo riquadro con le novità (si riapre da Informazioni).",
            L"After each update, this panel with what changed (open it again from About)."},

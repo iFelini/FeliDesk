@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.8.0 LANGUAGES C CXX RC)
+project(FeliDesk VERSION 1.9.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "FeliDesk targets Windows x64 and is built with MSVC.")
@@ -91,7 +91,7 @@ target_link_libraries(fd_core PUBLIC LibDataChannel::LibDataChannelStatic LibJui
 file(GLOB FD_UI_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp)
 add_library(fd_ui STATIC ${FD_UI_SOURCES})
 fd_target(fd_ui)
-target_link_libraries(fd_ui PUBLIC fd_core d2d1 dwrite dwmapi uxtheme comctl32 imm32 runtimeobject)
+target_link_libraries(fd_ui PUBLIC fd_core d2d1 dcomp dwrite dwmapi uxtheme comctl32 imm32 runtimeobject)
 
 set(FD_RES ${CMAKE_SOURCE_DIR}/resources)
 configure_file(${FD_RES}/app.rc.in ${CMAKE_BINARY_DIR}/generated/app.rc @ONLY)

@@ -307,6 +307,15 @@ void ViewerSession::onControl(const Json& m) {
     if (handleCommon(type, m)) return;
     if (type == "cursor") {
         onCursor(m);
+    } else if (type == "owner") {
+        std::function<void()> listener;
+        {
+            std::lock_guard lock(mutex_);
+            owner_ = {true, m.value("active", false), std::clamp(m.value("x", 0), -100000, 100000),
+                      std::clamp(m.value("y", 0), -100000, 100000), owner_.serial + 1};
+            listener = cursorListener_;
+        }
+        if (listener) listener();  // only the picture needs drawing again
     } else if (type == "monitors") {
         {
             std::lock_guard lock(mutex_);
@@ -364,6 +373,7 @@ void ViewerSession::onAccepted(const Json& m) {
         hostMotion_ = m.value("motion", false);
         mixerHost_ = m.value("mixer", false);
         apps_.clear();
+        owner_ = {};
         hostLayout_ = m.value("layout", 0u);
         videoError_ = false;
         if (!reconnect) activeSince_ = steadyMs();
@@ -406,6 +416,11 @@ void ViewerSession::applyLocalServices() {
     }
     if (old) services_.retire(old);
     setClipboardSync(p.clipboard && prefs.clipboard);
+}
+
+OwnerPointer ViewerSession::owner() const {
+    std::lock_guard lock(mutex_);
+    return owner_;
 }
 
 void ViewerSession::onCursor(const Json& m) {

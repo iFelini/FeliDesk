@@ -1,10 +1,13 @@
 #include "input/remote_guard.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 
 #include "core/log.h"
+#include "core/util.h"
 #include "input/injector.h"
 
 namespace fd::input {
@@ -22,6 +25,10 @@ LRESULT CALLBACK keyboardHook(int code, WPARAM w, LPARAM l) {
 }
 
 LRESULT CALLBACK mouseHook(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION) {
+        const auto& mouse = *reinterpret_cast<MSLLHOOKSTRUCT*>(l);
+        ownerMouse().event((mouse.flags & LLMHF_INJECTED) != 0, static_cast<UINT>(w), mouse.pt, steadyMs());
+    }
     // button presses and releases; moving the pointer does not count as an action
     if (code == HC_ACTION && w != WM_MOUSEMOVE && w != WM_MOUSEWHEEL && w != WM_MOUSEHWHEEL) {
         const auto& mouse = *reinterpret_cast<MSLLHOOKSTRUCT*>(l);
@@ -71,6 +78,8 @@ RemoteControlScope::RemoteControlScope() {
     std::lock_guard lock(gWatcherMutex);
     if (gScopes++ == 0) {
         gInjected = false;
+        POINT pointer{};
+        ownerMouse().reset(GetCursorPos(&pointer) ? std::optional<POINT>(pointer) : std::nullopt);
         gWatcher = new Watcher();
     }
 }
@@ -81,6 +90,50 @@ RemoteControlScope::~RemoteControlScope() {
         delete gWatcher;
         gWatcher = nullptr;
     }
+}
+
+void OwnerMouse::event(bool injected, UINT message, POINT at, uint64_t now) {
+    std::lock_guard lock(mutex_);
+    const int travelled = pointer_ && message == WM_MOUSEMOVE
+                              ? std::max(std::abs(at.x - pointer_->x), std::abs(at.y - pointer_->y))
+                              : 0;
+    pointer_ = at;
+    if (injected) return;
+    const bool holding = ever_ && now - used_ < kHoldMs;
+    if (message == WM_MOUSEMOVE && !holding) {
+        if (now - window_ > 300) {
+            window_ = now;
+            travel_ = 0;
+        }
+        travel_ += travelled;
+        if (travel_ < kMinTravel) return;
+    }
+    ever_ = true;
+    used_ = now;
+    owner_ = at;
+}
+
+bool OwnerMouse::active(uint64_t now) const {
+    std::lock_guard lock(mutex_);
+    return ever_ && now - used_ < kHoldMs;
+}
+
+std::optional<POINT> OwnerMouse::position() const {
+    std::lock_guard lock(mutex_);
+    return owner_;
+}
+
+void OwnerMouse::reset(std::optional<POINT> pointer) {
+    std::lock_guard lock(mutex_);
+    pointer_ = owner_ = pointer;
+    ever_ = false;
+    used_ = window_ = 0;
+    travel_ = 0;
+}
+
+OwnerMouse& ownerMouse() {
+    static OwnerMouse mouse;
+    return mouse;
 }
 
 bool remoteControlActive() { return gScopes > 0; }

@@ -83,8 +83,9 @@ IDWriteTextFormat* GfxCore::format(float size, Weight weight) {
     return f.Get();
 }
 
-void Canvas::attach(HWND window) {
+void Canvas::attach(HWND window, bool transparent) {
     window_ = window;
+    transparent_ = transparent;
     reset();
 }
 
@@ -94,6 +95,9 @@ void Canvas::reset() {
     back_.Reset();
     solid_.Reset();
     dc_.Reset();
+    visual_.Reset();
+    compositionTarget_.Reset();
+    composition_.Reset();
     swap_.Reset();
     geometries_.clear();
     backdrop_.Reset();
@@ -142,8 +146,24 @@ ID3D11Texture2D* Canvas::prepare() {
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         desc.Scaling = DXGI_SCALING_NONE;
         desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-        checkHr(factory->CreateSwapChainForHwnd(core.device().device.Get(), window_, &desc, nullptr, nullptr, &swap_),
-                "swap chain");
+        if (transparent_) {
+            desc.Scaling = DXGI_SCALING_STRETCH;
+            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            checkHr(factory->CreateSwapChainForComposition(core.device().device.Get(), &desc, nullptr, &swap_),
+                    "swap chain");
+            visual_.Reset();
+            compositionTarget_.Reset();
+            checkHr(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition_)), "composition");
+            checkHr(composition_->CreateTargetForHwnd(window_, TRUE, &compositionTarget_), "composition target");
+            checkHr(composition_->CreateVisual(&visual_), "composition visual");
+            checkHr(visual_->SetContent(swap_.Get()), "composition content");
+            checkHr(compositionTarget_->SetRoot(visual_.Get()), "composition root");
+            checkHr(composition_->Commit(), "composition commit");
+        } else {
+            checkHr(factory->CreateSwapChainForHwnd(core.device().device.Get(), window_, &desc, nullptr, nullptr,
+                                                    &swap_),
+                    "swap chain");
+        }
         factory->MakeWindowAssociation(window_, DXGI_MWA_NO_ALT_ENTER);
     }
     pixelW_ = w;
@@ -158,7 +178,9 @@ void Canvas::begin() {
         checkHr(back_.As(&surface), "surface");
         D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96 * scale_, 96 * scale_);
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                              transparent_ ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE),
+            96 * scale_, 96 * scale_);
         checkHr(dc_->CreateBitmapFromDxgiSurface(surface.Get(), props, &target_), "render target");
     }
     dc_->SetTarget(target_.Get());

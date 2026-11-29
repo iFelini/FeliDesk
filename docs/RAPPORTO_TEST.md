@@ -1,6 +1,32 @@
-# FeliDesk 1.8.0 – rapporto dei test
+# FeliDesk 1.9.0 – rapporto dei test
 
-Data: 29 novembre 2026, un solo computer. **La 1.8.0 non è ancora stata provata tra due PC.**
+Data: 29 novembre 2026, un solo computer. **La 1.9.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Il mouse del proprietario ha la precedenza fino a due secondi dopo che si è fermato.
+- Chi si collega vede il proprio puntatore (blu) e quello del proprietario (arancione).
+- Indicatore sul PC controllato: rotondo, riducibile, sempre dentro lo schermo.
+
+## Esito: 33 test eseguiti, 1 controllo non riuscito per le condizioni della prova
+Saltati **input-live** e **remote-window** (muovono il mouse), STUN pubblico e le prestazioni; il
+suono non è stato riprodotto. Non è riuscito il controllo di `session-code-data` che aspetta la
+forma del puntatore: durante la prova era in corso un gioco che lo teneva nascosto. Gli altri
+controlli passano, dopo aver corretto un test (`news`) legato al numero di versione.
+
+`owner-mouse` (quando conta il mouse del proprietario, cosa può ancora fare chi è collegato, colori,
+limiti dello schermo), `owner-session` (chi si collega viene avvisato; libero di nuovo dopo circa
+2 secondi) e `owner-views` (indicatore ridotto, riaperto e tenuto dentro lo schermo; disegno dei due
+puntatori). L'indicatore è stato visto sullo schermo, con gli angoli trasparenti.
+
+**Non verificati:** il mouse vero del proprietario contro quello di chi è collegato tra due PC, il
+puntatore blu di chi controlla visto a schermo, lo spostamento dell'indicatore con il trascinamento e
+tra due schermi (ce n'era uno solo).
+
+---
+
+# Rapporto della versione 1.8.0
+
+Data: 29 novembre 2026, un solo computer.
 
 ## Novità
 - Logo con i colori Tramonto.

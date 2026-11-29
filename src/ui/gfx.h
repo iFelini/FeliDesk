@@ -2,6 +2,7 @@
 // Direct3D device with the video renderer.
 #pragma once
 #include <d2d1_3.h>
+#include <dcomp.h>
 #include <dwrite_3.h>
 
 #include <map>
@@ -127,7 +128,9 @@ private:
 
 class Canvas {
 public:
-    void attach(HWND window);
+    // A transparent canvas shows the desktop where nothing opaque is drawn; its window
+    // needs WS_EX_NOREDIRECTIONBITMAP.
+    void attach(HWND window, bool transparent = false);
     void reset();
     // Resizes the swap chain to the client area if needed and returns the back buffer.
     ID3D11Texture2D* prepare();
@@ -177,6 +180,10 @@ private:
     ID2D1PathGeometry* geometry(const char* data);
 
     HWND window_ = nullptr;
+    bool transparent_ = false;
+    ComPtr<IDCompositionDevice> composition_;
+    ComPtr<IDCompositionTarget> compositionTarget_;
+    ComPtr<IDCompositionVisual> visual_;
     ComPtr<IDXGISwapChain1> swap_;
     ComPtr<ID3D11Texture2D> back_;
     ComPtr<ID2D1DeviceContext2> dc_;

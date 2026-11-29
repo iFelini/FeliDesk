@@ -26,6 +26,19 @@ constexpr float kPanelWidth = 360;
 SessionWindow* gKeyboardTarget = nullptr;
 }  // namespace
 
+Bytes tintPointer(const Bytes& pixels, uint32_t rgb, float opacity) {
+    Bytes out = pixels;
+    const int colour[3] = {static_cast<int>(rgb & 255), static_cast<int>((rgb >> 8) & 255),
+                           static_cast<int>((rgb >> 16) & 255)};  // blue, green, red
+    for (size_t i = 0; i + 3 < out.size(); i += 4) {
+        const int light = (pixels[i] * 114 + pixels[i + 1] * 587 + pixels[i + 2] * 299) / 1000;
+        for (int c = 0; c < 3; ++c)
+            out[i + c] = static_cast<uint8_t>((colour[c] * light + 255 * (255 - light)) / 255);
+        out[i + 3] = static_cast<uint8_t>(pixels[i + 3] * opacity + 0.5f);
+    }
+    return out;
+}
+
 SessionWindow::SessionWindow(std::shared_ptr<ViewerSession> session) : session_(std::move(session)) {
     vsync_ = false;  // show frames as soon as they are decoded
 }
@@ -135,25 +148,7 @@ void SessionWindow::draw(Ui& ui) {
     const bool live = s.state == ViewerState::Active || s.state == ViewerState::Reconnecting;
     if (!live || remoteW_ == 0) background(ui.c);
 
-    // pointer: remote shape while controlling, a drawn copy while only watching
-    if (s.state == ViewerState::Active && video_.contains(ui.in.x, ui.in.y)) {
-        const video::CursorState cursor = session_->cursor();
-        if (session_->canControl()) ui.setCursor(cursor.visible ? remoteCursor(cursor) : nullptr);
-    }
-    if (s.state == ViewerState::Active && !session_->canControl() && remoteW_ > 0) {
-        const video::CursorState cursor = session_->cursor();
-        int sourceW = remoteW_, sourceH = remoteH_;
-        if (s.preferences.monitor < static_cast<int>(s.monitors.size())) {
-            sourceW = s.monitors[s.preferences.monitor].width;
-            sourceH = s.monitors[s.preferences.monitor].height;
-        }
-        if (cursor.visible && !cursor.pixels.empty() && sourceW > 0 && sourceH > 0) {
-            const float kx = video_.w / sourceW, ky = video_.h / sourceH;
-            ui.c.bitmap(cursor.pixels.data(), cursor.width, cursor.height,
-                        {video_.x + (cursor.x - cursor.hotX) * kx, video_.y + (cursor.y - cursor.hotY) * ky,
-                         cursor.width * kx, cursor.height * ky});
-        }
-    }
+    if (s.state == ViewerState::Active) pointers(ui, s);
 
     if (live) {
         if (panel_ != Panel::None) sidePanel(ui);
@@ -178,6 +173,75 @@ void SessionWindow::draw(Ui& ui) {
         ui.c.fill(r, Color(kWhite, 0.96f), 20);
         ui.c.text(toast_, r.inset(14, 0), {13, Weight::Medium, Color(kInk), Align::Center});
         ui.animate();
+    }
+}
+
+// The two pointers on the remote screen. Yours is the system pointer over the picture, in
+// blue; the owner's is drawn in orange, with its name, where they left it.
+void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
+    Canvas& c = ui.c;
+    const bool controlling = session_->canControl();
+    const video::CursorState cursor = session_->cursor();
+    const OwnerPointer owner = session_->owner();
+    const bool paused = controlling && owner.active;
+    if (controlling && video_.contains(ui.in.x, ui.in.y))
+        ui.setCursor(cursor.visible ? remoteCursor(cursor, paused) : nullptr);
+    if (remoteW_ <= 0) return;
+    int sourceW = remoteW_, sourceH = remoteH_;
+    if (s.preferences.monitor < static_cast<int>(s.monitors.size())) {
+        sourceW = s.monitors[s.preferences.monitor].width;
+        sourceH = s.monitors[s.preferences.monitor].height;
+    }
+    if (sourceW <= 0 || sourceH <= 0) return;
+    const float kx = video_.w / sourceW, ky = video_.h / sourceH;
+    const std::wstring ownerName = tr(L"Proprietario", L"Owner");
+    auto tag = [&](float x, float y, float opacity) {
+        const float w = c.textWidth(ownerName, 11.5f, Weight::SemiBold) + 18;
+        const Rect r{std::min(x, video_.right() - w - 2), std::min(y, video_.bottom() - 22), w, 20};
+        c.fill(r, Color(kOwnerPointer, opacity), 10);
+        c.text(ownerName, r, {11.5f, Weight::SemiBold, Color(kInk, opacity), Align::Center});
+    };
+    auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < sourceW && y < sourceH; };
+    if (!controlling) {
+        // only watching: the pointer of the remote screen is the owner's
+        if (cursor.visible && !cursor.pixels.empty() && inside(cursor.x, cursor.y)) {
+            const Bytes tinted = tintPointer(cursor.pixels, kOwnerPointer);
+            const float x = video_.x + (cursor.x - cursor.hotX) * kx, y = video_.y + (cursor.y - cursor.hotY) * ky;
+            c.bitmap(tinted.data(), cursor.width, cursor.height, {x, y, cursor.width * kx, cursor.height * ky});
+            tag(video_.x + cursor.x * kx + 12, video_.y + cursor.y * ky + 18, 1.0f);
+        }
+        return;
+    }
+    if (!owner.known) return;  // an older version on the other side
+    if (inside(owner.x, owner.y)) {
+        const float x = video_.x + owner.x * kx, y = video_.y + owner.y * ky;
+        const float opacity = owner.active ? 1.0f : 0.7f;
+        const Rect arrow{x - 4.6f, y - 2.3f, 27, 27};  // the tip of the drawing lies on the spot
+        c.path("M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z", arrow, Color(kOwnerPointer, opacity),
+               1, true);
+        c.path("M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z", arrow, Color(kWhite, opacity), 1.6f);
+        tag(x + 14, y + 22, opacity);
+    }
+    // which colour is whose
+    const float nameW = c.textWidth(ownerName, 12, Weight::Medium), meW = c.textWidth(tr(L"Tu", L"You"), 12, Weight::Medium);
+    const Rect legend{12, clientRect().h - 42, meW + nameW + 68, 30};
+    c.fill(legend, Color(kPanel, 0.85f), 15);
+    c.circle(legend.x + 16, legend.cy(), 5, Color(paused ? kPausedPointer : kMyPointer));
+    c.text(tr(L"Tu", L"You"), {legend.x + 26, legend.y, meW + 4, legend.h}, {12, Weight::Medium});
+    c.circle(legend.x + meW + 42, legend.cy(), 5, Color(kOwnerPointer));
+    c.text(ownerName, {legend.x + meW + 52, legend.y, nameW + 4, legend.h}, {12, Weight::Medium});
+    if (paused) {
+        const std::wstring text =
+            inside(owner.x, owner.y)
+                ? tr(L"Il proprietario sta usando il mouse: il tuo è in pausa",
+                     L"The owner is using the mouse: yours is paused")
+                : tr(L"Il proprietario usa il mouse su un altro schermo: il tuo è in pausa",
+                     L"The owner is using the mouse on another screen: yours is paused");
+        const float areaW = clientRect().w - (panel_ == Panel::None ? 0 : kPanelWidth);
+        const float w = std::min(areaW - 24, c.textWidth(text, 13, Weight::Medium) + 44);
+        const Rect r{(areaW - w) / 2, clientRect().h - 86, w, 36};
+        c.fill(r, Color(kOwnerPointer, 0.95f), 18);
+        c.text(text, r.inset(14, 0), {13, Weight::Medium, Color(kInk), Align::Center});
     }
 }
 
@@ -851,9 +915,10 @@ bool SessionWindow::onRemoteKey(const KBDLLHOOKSTRUCT& key, bool down) {
     return result.consume;
 }
 
-HCURSOR SessionWindow::remoteCursor(const video::CursorState& cursor) {
+HCURSOR SessionWindow::remoteCursor(const video::CursorState& cursor, bool paused) {
     if (cursor.pixels.empty()) return LoadCursorW(nullptr, IDC_ARROW);
-    if (cursor_ && cursor.shapeSerial == cursorSerial_) return cursor_;
+    if (cursor_ && cursor.shapeSerial == cursorSerial_ && paused == cursorPaused_) return cursor_;
+    const Bytes tinted = tintPointer(cursor.pixels, paused ? kPausedPointer : kMyPointer, paused ? 0.6f : 1.0f);
     BITMAPV5HEADER header{};
     header.bV5Size = sizeof header;
     header.bV5Width = cursor.width;
@@ -872,7 +937,7 @@ HCURSOR SessionWindow::remoteCursor(const video::CursorState& cursor) {
     HBITMAP mask = CreateBitmap(cursor.width, cursor.height, 1, 1, nullptr);
     HCURSOR created = nullptr;
     if (color && mask && bits) {
-        memcpy(bits, cursor.pixels.data(), cursor.pixels.size());
+        memcpy(bits, tinted.data(), tinted.size());
         ICONINFO info{};
         info.fIcon = FALSE;
         info.xHotspot = static_cast<DWORD>(cursor.hotX);
@@ -890,6 +955,7 @@ HCURSOR SessionWindow::remoteCursor(const video::CursorState& cursor) {
     }
     cursor_ = created;
     cursorSerial_ = cursor.shapeSerial;
+    cursorPaused_ = paused;
     return cursor_;
 }
 
@@ -903,8 +969,11 @@ LRESULT SessionWindow::handle(UINT m, WPARAM w, LPARAM l) {
             // While controlling, the local pointer already moves by itself: only a new shape
             // needs drawing. Redrawing for every position would take time away from input.
             const video::CursorState cursor = session_->cursor();
-            if (!session_->canControl() || cursor.shapeSerial != seenShape_ || cursor.visible != seenVisible_)
+            const uint64_t owner = session_->owner().serial;
+            if (!session_->canControl() || cursor.shapeSerial != seenShape_ || cursor.visible != seenVisible_ ||
+                owner != seenOwner_)
                 invalidate();
+            seenOwner_ = owner;
             seenShape_ = cursor.shapeSerial;
             seenVisible_ = cursor.visible;
             return 0;

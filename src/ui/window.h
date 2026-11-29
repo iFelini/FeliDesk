@@ -17,6 +17,7 @@ struct WindowOptions {
     bool toolWindow = false;  // no taskbar entry
     bool noActivate = false;
     float titleBar = 64;      // draggable height with a custom frame
+    bool transparent = false;  // no frame and no background: the window draws its own shape
     HWND owner = nullptr;
 };
 

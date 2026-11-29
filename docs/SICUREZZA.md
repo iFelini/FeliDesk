@@ -42,7 +42,11 @@
   pochi minuti; viene annullato quando una delle parti chiude volontariamente la sessione.
 
 ## Controllo da parte del proprietario
-- Indicatore sempre in primo piano durante ogni sessione, non chiudibile.
+- Indicatore sempre in primo piano durante ogni sessione, non chiudibile: si può solo ridurre a una
+  pillola, sempre visibile e dentro lo schermo. Chi è collegato non può spostarlo né ridurlo.
+- Il mouse del proprietario ha la precedenza: finché lo usa, e per due secondi dopo, movimenti, clic
+  e rotellina di chi è collegato vengono ignorati. Non è una misura contro un utente ostile con la
+  tastiera: per fermarlo ci sono *Disconnetti* e Ctrl+Alt+F12.
 - **Ctrl+Alt+F12**, pulsante *Disconnetti* e menu dell'icona di notifica interrompono subito.
 - Nelle finestre di FeliDesk chi controlla da remoto può usare solo un elenco ristretto di comandi
   (navigazione, chat, file entro il permesso, preferenze video, disconnessione); tutto il resto,

@@ -415,6 +415,53 @@ void HostSession::applyMix(const Json& m) {
     if (audio_) audio_->setMix(mix_);
 }
 
+// Thirty times a second: lets go of the viewer's buttons as the owner takes the mouse, and
+// tells the viewer where the owner's pointer is.
+void HostSession::watchOwner() {
+    if (watchingOwner_) return;
+    watchingOwner_ = true;
+    ownerSent_.clear();  // tell the viewer anew
+    watchOwnerAgain();
+}
+
+void HostSession::watchOwnerAgain() {
+    std::weak_ptr<HostSession> weak = self();
+    services_.executor().postDelayed(33, [weak] {
+        auto s = weak.lock();
+        if (!s) return;
+        if (s->state_ != HostState::Active || !s->permissions_.control) {
+            s->watchingOwner_ = false;
+            return;
+        }
+        s->reportOwner();
+        s->watchOwnerAgain();
+    });
+}
+
+void HostSession::reportOwner() {
+    const bool active = input::ownerMouse().active(steadyMs());
+    if (active && !ownerWasActive_) {
+        std::lock_guard lock(inputGate_);
+        injector_.releaseButtons();
+    }
+    ownerWasActive_ = active;
+    const auto at = input::ownerMouse().position();
+    RECT monitor{};
+    {
+        std::lock_guard lock(mutex_);
+        monitor = shown_;
+    }
+    if (!at || monitor.right <= monitor.left) return;
+    const Json message = {{"t", "owner"},
+                          {"active", active},
+                          {"x", at->x - monitor.left},
+                          {"y", at->y - monitor.top}};
+    std::string text = message.dump();
+    if (text == ownerSent_) return;
+    ownerSent_ = std::move(text);
+    send(message);
+}
+
 // Tells the viewer when the keyboard layout in use here changes.
 void HostSession::reportLayout() {
     const uint32_t now = input::foregroundLayout();
@@ -475,7 +522,11 @@ void HostSession::startVideo() {
         Json list = Json::array();
         for (const auto& m : monitors)
             list.push_back({{"name", m.name}, {"w", m.width()}, {"h", m.height()}, {"primary", m.primary}});
-        if (current >= 0 && current < static_cast<int>(monitors.size())) injector_.setMonitor(monitors[current].rect);
+        if (current >= 0 && current < static_cast<int>(monitors.size())) {
+            injector_.setMonitor(monitors[current].rect);
+            std::lock_guard lock(mutex_);
+            shown_ = monitors[current].rect;
+        }
         send({{"t", "monitors"}, {"list", list}, {"current", current}});
     };
     cb.error = [this](const std::string&) { send({{"t", "video_error"}}); };
@@ -530,6 +581,7 @@ void HostSession::applyPermissions() {
     }
     if ((!p.audio || !wantAudio_) && audio_) audio_.reset();
     if (!p.control) releaseInput();
+    if (p.control) watchOwner();
     setClipboardSync(p.clipboard && wantClipboard_);
     if (!p.files && !p.shared)
         if (auto files = transfers()) files->abortAll("denied");
@@ -575,6 +627,8 @@ void HostSession::onInput(const uint8_t* data, size_t size, bool motion) {
         motionSeen_ = true;
         motionSequence_ = sequence;
     }
+    // the owner has the mouse until it has rested for a while
+    if (input::ownerMouse().active(now) && input::yieldToOwner(e)) return;
     injector_.apply(e);
 }
 

@@ -66,6 +66,10 @@ bool Window::create(const WindowOptions& options) {
     if (options.toolWindow) ex |= WS_EX_TOOLWINDOW;
     if (options.noActivate) ex |= WS_EX_NOACTIVATE;
     if (options.customFrame && !options.resizable) style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    if (options.transparent) {
+        style = WS_POPUP;
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    }
 
     // centre on the monitor under the cursor, never larger than its work area
     POINT cursor{};
@@ -81,11 +85,11 @@ bool Window::create(const WindowOptions& options) {
 
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
-    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+    const DWM_WINDOW_CORNER_PREFERENCE corners = options.transparent ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof corners);
     const COLORREF caption = RGB(0x2F, 0x21, 0x22);
     DwmSetWindowAttribute(hwnd_, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
-    if (options.customFrame) {
+    if (options.customFrame && !options.transparent) {
         const MARGINS margins{0, 0, 0, 1};
         DwmExtendFrameIntoClientArea(hwnd_, &margins);
     }
@@ -93,7 +97,7 @@ bool Window::create(const WindowOptions& options) {
     setWindowIcons(hwnd_);
     const float s = scaleFor(hwnd_);
     canvas_.setScale(s);
-    canvas_.attach(hwnd_);
+    canvas_.attach(hwnd_, options.transparent);
     ui_.window = hwnd_;
     RECT r{0, 0, static_cast<LONG>(options.width * s), static_cast<LONG>(options.height * s)};
     if (!options.customFrame) AdjustWindowRectExForDpi(&r, style, FALSE, ex, GetDpiForWindow(hwnd_));
@@ -148,7 +152,10 @@ void Window::renderFrame() {
         const bool underlay = drawUnderlay(back);
         canvas_.begin();
         ui_.beginFrame();
-        if (!underlay) background(canvas_);
+        if (options_.transparent)
+            canvas_.clear(Color(0, 0.0f));
+        else if (!underlay)
+            background(canvas_);
         draw(ui_);
         ui_.endFrame();
         lost = !canvas_.end(vsync_);

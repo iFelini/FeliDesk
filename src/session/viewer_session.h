@@ -40,6 +40,14 @@ struct RemoteApp {
     AppVolume choice;
 };
 
+// The pointer of the person at the remote computer, as they left it.
+struct OwnerPointer {
+    bool known = false;
+    bool active = false;  // they are using the mouse: ours is ignored there
+    int x = 0, y = 0;     // pixels of the monitor being shown
+    uint64_t serial = 0;  // changes with every news
+};
+
 struct ViewerSnapshot {
     ViewerState state = ViewerState::Connecting;
     std::string endReason;
@@ -69,6 +77,7 @@ public:
 
     ViewerSnapshot snapshot() const;
     video::CursorState cursor() const;
+    OwnerPointer owner() const;
     video::VideoReceiver& receiver() { return *receiver_; }
 
     // any thread
@@ -136,6 +145,7 @@ private:
     unsigned attempt_ = 0;
     std::atomic<uint64_t> epoch_{0};
     video::CursorState cursor_;
+    OwnerPointer owner_;
     std::function<void()> cursorListener_;
 };
 

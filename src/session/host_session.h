@@ -102,6 +102,12 @@ private:
     std::string peerLabel() const override;
     fs::path sharedRoot() const override;
     void reportLayout();
+    void watchOwner();   // while the viewer may control
+    void watchOwnerAgain();
+    void reportOwner();
+    bool watchingOwner_ = false, ownerWasActive_ = false;
+    std::string ownerSent_;
+    RECT shown_{};  // the monitor being shown; guarded by mutex_
     void reportApps();
     void applyMix(const Json& message);
     uint32_t layout_ = 0;  // keyboard layout last told to the viewer

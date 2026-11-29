@@ -154,6 +154,25 @@ void InputInjector::apply(const InputEvent& e) {
     }
 }
 
+void InputInjector::releaseButtons() {
+    std::lock_guard lock(mutex_);
+    for (int b = 0; b < 5; ++b)
+        if (buttons_ & (1u << b)) button(b, false);
+    buttons_ = 0;
+}
+
+bool yieldToOwner(InputEvent& e) {
+    switch (static_cast<InputType>(e.type)) {
+        case InputType::MouseMove:
+        case InputType::Wheel: return true;
+        case InputType::MouseButton:
+            if (e.flags & kInputDown) return true;
+            e.flags &= static_cast<uint8_t>(~kInputHasPosition);
+            return false;
+        default: return false;  // the keyboard is not concerned
+    }
+}
+
 void InputInjector::releaseAll() {
     InputEvent e{};
     e.type = static_cast<uint8_t>(InputType::ReleaseAll);

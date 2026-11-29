@@ -46,6 +46,7 @@
 #include "ui/backdrop.h"
 #include "ui/panels.h"
 #include "ui/session_window.h"
+#include "ui/host_windows.h"
 #include "ui/changelog.h"
 #include "ui/shortcuts.h"
 #include "version.h"
@@ -1302,7 +1303,7 @@ void testRemotePolicy() {
           "sec.default.control", "sec.unattended.p.files", "net.invite", "net.apply", "net.copy0", "net.newkey",
           "net.mode#1", "setup.host", "setup.use", "general.autostart", "general.tray", "general.folder",
           "general.name", "about.logs", "req.accept", "req.reject", "req.control", "req.trust", "ind.p.control",
-          "ind.p.files", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
+          "ind.p.files", "ind.collapse", "ind.expand", "transfer.7.accept", "transfer.7.reject", "bar.disconnect", "popup.key0", "end.retry",
           "update.signin", "update.install", "update.banner", "update.signout", "update.popup", "offer.update",
           "offer.never", "popup.keyboard",
           "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
@@ -2683,7 +2684,7 @@ void testNews() {
     }
     const auto since = ui::notesSince("1.6.0", "1.8.0");
     CHECK(since.size() == 2 && std::string(since[0]->version) == "1.8.0" && std::string(since[1]->version) == "1.7.0");
-    CHECK(ui::notesSince("", "1.8.0").size() == all.size());  // nothing known: everything
+    CHECK(ui::notesSince("", FD_VERSION_STRING).size() == all.size());  // nothing known: everything
     CHECK(ui::notesSince("1.8.0", "1.8.0").empty() && ui::notesSince("9.0.0", "1.8.0").empty());
     CHECK(ui::notesSince("", "1.2.0").size() == 3);  // never what is not installed
 
@@ -2719,6 +2720,264 @@ void testShortcuts() {
     CHECK(!ui::refreshShortcutIcon(theirs, target, newIcon));
     CHECK(_wcsicmp(ui::shortcutIcon(theirs).c_str(), oldIcon.c_str()) == 0);
     CHECK(!ui::refreshShortcutIcon(dir / L"missing.lnk", target, newIcon));
+}
+
+// ---------------------------------------------------------------- the owner's mouse and the island
+
+void testOwnerMouse() {
+    input::OwnerMouse mouse;
+    mouse.reset(POINT{100, 100});
+    CHECK(!mouse.active(1000) && mouse.position() && mouse.position()->x == 100);
+    // the viewer's movements and clicks never count
+    mouse.event(true, WM_MOUSEMOVE, {500, 500}, 1000);
+    mouse.event(true, WM_LBUTTONDOWN, {500, 500}, 1001);
+    CHECK(!mouse.active(1002) && mouse.position()->x == 100);
+    // a sensor trembling by a pixel is not use
+    mouse.event(false, WM_MOUSEMOVE, {501, 500}, 2000);
+    CHECK(!mouse.active(2001));
+    // neither is a pixel now and then
+    mouse.event(false, WM_MOUSEMOVE, {502, 500}, 3000);
+    mouse.event(false, WM_MOUSEMOVE, {503, 500}, 4000);
+    CHECK(!mouse.active(4001));
+    // a real movement is, from where the viewer had left the pointer
+    mouse.event(false, WM_MOUSEMOVE, {505, 500}, 5000);
+    mouse.event(false, WM_MOUSEMOVE, {506, 500}, 5010);
+    CHECK(mouse.active(5011) && mouse.position()->x == 506);
+    // it lasts until the mouse rests for more than two seconds
+    CHECK(mouse.active(5010 + input::OwnerMouse::kHoldMs - 1) && !mouse.active(5010 + input::OwnerMouse::kHoldMs));
+    // while it lasts, the smallest movement extends it; the viewer's do not
+    mouse.event(false, WM_MOUSEMOVE, {600, 500}, 10000);
+    mouse.event(false, WM_MOUSEMOVE, {601, 500}, 11500);
+    mouse.event(true, WM_MOUSEMOVE, {50, 50}, 13000);
+    CHECK(mouse.active(13400) && !mouse.active(13600) && mouse.position()->x == 601);
+    // a click or the wheel count at once
+    mouse.event(false, WM_LBUTTONDOWN, {50, 50}, 20000);
+    CHECK(mouse.active(20001) && mouse.position()->x == 50);
+    mouse.event(false, WM_MOUSEWHEEL, {60, 50}, 30000);
+    CHECK(mouse.active(30001));
+    mouse.reset(std::nullopt);
+    CHECK(!mouse.active(30002) && !mouse.position());
+
+    // what the viewer may still do meanwhile
+    auto event = [](InputType type, uint8_t flags = 0) {
+        InputEvent e{};
+        e.type = static_cast<uint8_t>(type);
+        e.flags = flags;
+        return e;
+    };
+    for (InputType type : {InputType::MouseMove, InputType::Wheel}) {
+        InputEvent e = event(type);
+        CHECK(input::yieldToOwner(e));
+    }
+    InputEvent press = event(InputType::MouseButton, kInputDown | kInputHasPosition);
+    CHECK(input::yieldToOwner(press));
+    InputEvent release = event(InputType::MouseButton, kInputHasPosition);
+    CHECK(!input::yieldToOwner(release) && release.flags == 0);  // let go, without moving the pointer
+    for (InputType type : {InputType::Key, InputType::Text, InputType::ReleaseAll}) {
+        InputEvent e = event(type, kInputDown);
+        CHECK(!input::yieldToOwner(e));
+    }
+    // only buttons are let go when the owner takes over
+    std::vector<DWORD> sent;
+    {
+        input::InputInjector injector([&](INPUT* in, UINT n) {
+            for (UINT i = 0; i < n; ++i) sent.push_back(in[i].type == INPUT_MOUSE ? in[i].mi.dwFlags : 0xFFFF0000);
+        });
+        InputEvent key = event(InputType::Key, kInputDown);
+        key.scan = 30;
+        injector.apply(key);
+        injector.apply(event(InputType::MouseButton, kInputDown));
+        sent.clear();
+        injector.releaseButtons();
+        CHECK(sent == std::vector<DWORD>{MOUSEEVENTF_LEFTUP} && !injector.buttonsHeld());
+    }
+
+    // the two colours keep the outline of any pointer: white takes the colour, black turns white
+    const Bytes picture = {255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0};
+    const Bytes tinted = ui::tintPointer(picture, 0x2F7BFF);
+    CHECK((tinted == Bytes{0xFF, 0x7B, 0x2F, 255, 255, 255, 255, 255, 255, 255, 255, 0}));
+    CHECK(ui::tintPointer(picture, ui::kPausedPointer, 0.5f)[3] == 128);
+
+    // the island never leaves the screen
+    const RECT screen{0, 0, 1920, 1040}, left{-1280, 0, 0, 1000};
+    auto at = [](RECT r, LONG x, LONG y) { return r.left == x && r.top == y && r.right == x + 640 && r.bottom == y + 64; };
+    CHECK(at(ui::keepInside({100, 200, 740, 264}, screen), 100, 200));
+    CHECK(at(ui::keepInside({-300, -50, 340, 14}, screen), 0, 0));
+    CHECK(at(ui::keepInside({1800, 1030, 2440, 1094}, screen), 1280, 976));
+    CHECK(at(ui::keepInside({-200, 10, 440, 74}, left), -640, 10));
+}
+
+// The viewer is told where the owner's pointer is and when they are using the mouse. Nothing
+// is injected: the owner's movements are fed to the program directly.
+void testOwnerSession() {
+    auto pair = Pair::create(L"owner");
+    REQUIRE(pair->online());
+    auto v = pair->connect(AuthMethod::Ask, "");
+    REQUIRE(v != nullptr);
+    REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+    Permissions control{};
+    control.view = control.control = true;
+    control.audio = control.files = control.clipboard = control.shared = false;
+    pair->host->hostSession()->approve(control, false);
+    REQUIRE(waitState(v, ViewerState::Active));
+    CHECK(waitFor([&] { return v->owner().known; }, 5000));
+    POINT here{};
+    GetCursorPos(&here);
+    input::ownerMouse().event(false, WM_LBUTTONDOWN, here, steadyMs());
+    CHECK(waitFor([&] { return v->owner().active; }, 2000));
+    const uint64_t since = steadyMs();
+    CHECK(waitFor([&] { return !v->owner().active; }, 4000));
+    const uint64_t held = steadyMs() - since;
+    std::printf("    free again after %llu ms\n", static_cast<unsigned long long>(held));
+    CHECK(held > 1700 && held < 2600);
+    v->disconnect();
+}
+
+// The island and the two pointers, drawn for a look.
+void testOwnerViews() {
+    if (!gViews) {
+        std::printf("    skipped (run with --views)\n");
+        return;
+    }
+    auto pair = Pair::create(L"owner-views");
+    REQUIRE(pair->online());
+    auto v = pair->connect(AuthMethod::Ask, "");
+    REQUIRE(v != nullptr);
+    REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+    Permissions look{};
+    look.view = true;
+    look.control = look.audio = look.files = look.clipboard = look.shared = false;
+    pair->host->hostSession()->approve(look, false);
+    REQUIRE(waitState(v, ViewerState::Active));
+    auto host = pair->host->hostSession();
+    ui::GfxCore::get();
+    auto pump = [](unsigned ms) {
+        const uint64_t end = steadyMs() + ms;
+        while (steadyMs() < end) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            Sleep(10);
+        }
+    };
+    auto shot = [&](HWND window, const wchar_t* name) {
+        CHECK(saveWindow(window, tempRoot() / name));
+        std::printf("    view: %s\n", pathUtf8(tempRoot() / name).c_str());
+    };
+    {
+        // the island shows on this screen for a few seconds: it cannot be placed outside it
+        ui::IndicatorWindow island(host);
+        island.open();
+        pump(600);
+        shot(island.hwnd(), L"island.png");
+        {  // and as it appears on the screen, over whatever is behind it
+            RECT r{};
+            GetWindowRect(island.hwnd(), &r);
+            InflateRect(&r, 12, 8);
+            Bitmap seen;
+            seen.width = r.right - r.left;
+            seen.height = r.bottom - r.top;
+            seen.bgra.resize(static_cast<size_t>(seen.width) * seen.height * 4);
+            BITMAPINFO bi{{sizeof(BITMAPINFOHEADER), seen.width, -seen.height, 1, 32, BI_RGB}};
+            HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+            HBITMAP target = CreateCompatibleBitmap(screen, seen.width, seen.height);
+            HGDIOBJ previous = SelectObject(dc, target);
+            BitBlt(dc, 0, 0, seen.width, seen.height, screen, r.left, r.top, SRCCOPY | CAPTUREBLT);
+            SelectObject(dc, previous);
+            GetDIBits(screen, target, 0, seen.height, seen.bgra.data(), &bi, DIB_RGB_COLORS);
+            DeleteObject(target);
+            DeleteDC(dc);
+            ReleaseDC(nullptr, screen);
+            for (size_t i = 3; i < seen.bgra.size(); i += 4) seen.bgra[i] = 255;
+            const Bytes png = encodePng(seen);
+            writeFileAtomic(tempRoot() / L"island-screen.png", png.data(), png.size());
+        }
+        const float scale = GetDpiForWindow(island.hwnd()) / 96.0f;
+        auto click = [&](float x, float y) {
+            const LPARAM at = MAKELPARAM(static_cast<int>(x * scale), static_cast<int>(y * scale));
+            for (auto [message, wParam] : {std::pair<UINT, WPARAM>{WM_MOUSEMOVE, 0},
+                                           {WM_LBUTTONDOWN, MK_LBUTTON},
+                                           {WM_LBUTTONUP, 0}}) {
+                PostMessageW(island.hwnd(), message, wParam, at);
+                pump(80);
+            }
+            pump(400);
+        };
+        auto size = [&] {
+            RECT r{};
+            GetWindowRect(island.hwnd(), &r);
+            return r;
+        };
+        auto inside = [&] {
+            const RECT r = size();
+            MONITORINFO mi{sizeof mi};
+            GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi);
+            return r.left >= mi.rcWork.left && r.top >= mi.rcWork.top && r.right <= mi.rcWork.right &&
+                   r.bottom <= mi.rcWork.bottom;
+        };
+        // "collapse": left of the Disconnect button
+        for (float x = 488; x > 440 && size().right - size().left > 300 * scale; x -= 12) click(x, 32);
+        CHECK(host->snapshot().state == HostState::Active);  // it was not the Disconnect button
+        CHECK(size().right - size().left < 140 * scale);
+        shot(island.hwnd(), L"island-pill.png");
+        for (POINT away : {POINT{-30000, -30000}, POINT{30000, 30000}, POINT{-40, 500}}) {
+            SetWindowPos(island.hwnd(), nullptr, away.x, away.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            pump(100);
+            CHECK(inside());
+        }
+        // every screen can take it
+        std::vector<RECT> screens;
+        EnumDisplayMonitors(
+            nullptr, nullptr,
+            [](HMONITOR, HDC, LPRECT r, LPARAM list) -> BOOL {
+                reinterpret_cast<std::vector<RECT>*>(list)->push_back(*r);
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&screens));
+        std::printf("    screens: %zu\n", screens.size());
+        for (const RECT& screen : screens) {
+            SetWindowPos(island.hwnd(), nullptr, screen.left + 200, screen.top + 200, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            pump(150);
+            const RECT r = size();
+            CHECK(r.left >= screen.left && r.right <= screen.right && r.top >= screen.top && inside());
+        }
+        // the button of the pill opens it again, also near the edge
+        const RECT reduced = size();
+        click((reduced.right - reduced.left) / scale - 22, 20);
+        CHECK(size().right - size().left > 500 * scale && inside());
+        island.destroy();
+    }
+    // the window of whoever controls, with the owner's pointer
+    host->setPermissions({true, true, false, false, false, false});
+    CHECK(waitFor([&] { return v->owner().known && v->snapshot().permissions.control; }, 5000));
+    ui::SessionWindow window(v);
+    ui::WindowOptions o;
+    o.width = 1000;
+    o.height = 640;
+    o.toolWindow = true;
+    o.noActivate = true;
+    REQUIRE(window.create(o));
+    SetWindowPos(window.hwnd(), nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    window.show(false);
+    auto refresh = [&](unsigned ms) {
+        for (unsigned i = 0; i < ms / 100; ++i) {
+            window.refresh();
+            pump(100);
+        }
+    };
+    refresh(1500);
+    // a place in the middle of the shown screen, as if the owner had moved there
+    const POINT middle{900, 500};
+    input::ownerMouse().event(false, WM_LBUTTONDOWN, middle, steadyMs());
+    CHECK(waitFor([&] { return v->owner().active; }, 2000));
+    refresh(500);
+    shot(window.hwnd(), L"owner-active.png");
+    refresh(2300);
+    CHECK(!v->owner().active);
+    shot(window.hwnd(), L"owner-resting.png");
+    window.detach();
+    window.destroy();
+    v->disconnect();
 }
 
 void testPerformance() {
@@ -2839,6 +3098,9 @@ int wmain(int argc, wchar_t** argv) {
         {"input-live", testInputLive},
         {"backdrop", testBackdrop},
         {"remote-policy", testRemotePolicy},
+        {"owner-mouse", testOwnerMouse},
+        {"owner-session", testOwnerSession},
+        {"owner-views", testOwnerViews},
         {"news", testNews},
         {"shortcuts", testShortcuts},
         {"remote-window", testRemoteWindow},

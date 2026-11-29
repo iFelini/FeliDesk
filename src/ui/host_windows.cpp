@@ -1,6 +1,7 @@
 #include "ui/host_windows.h"
 
 #include <algorithm>
+#include <optional>
 #include <thread>
 
 #include "input/remote_guard.h"
@@ -12,9 +13,27 @@ namespace fd::ui {
 using namespace theme;
 
 namespace {
-constexpr float kBarWidth = 600, kBarHeight = 64, kExpandedHeight = 540;
+constexpr float kBarWidth = 640, kBarHeight = 64, kExpandedHeight = 540;
+constexpr float kPillWidth = 104, kPillHeight = 40;
+// where the owner left the island: kept for the next session (centre and top)
+std::optional<POINT> gPlace;
+
+RECT workArea(HMONITOR monitor) {
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(monitor, &mi);
+    return mi.rcWork;
+}
 constexpr uint64_t kAcceptDelayMs = 900;
 }  // namespace
+
+RECT keepInside(RECT r, const RECT& area) {
+    const LONG w = r.right - r.left, h = r.bottom - r.top;
+    r.left = std::max(area.left, std::min(r.left, area.right - w));
+    r.top = std::max(area.top, std::min(r.top, area.bottom - h));
+    r.right = r.left + w;
+    r.bottom = r.top + h;
+    return r;
+}
 
 RequestWindow::RequestWindow(std::shared_ptr<HostSession> session) : session_(std::move(session)) {}
 
@@ -118,23 +137,51 @@ void IndicatorWindow::open() {
     o.title = tr(L"Sessione remota attiva — FeliDesk", L"Remote session active — FeliDesk");
     o.width = kBarWidth;
     o.height = kBarHeight;
-    o.minWidth = kBarWidth;
-    o.minHeight = kBarHeight;
+    o.minWidth = kPillWidth;
+    o.minHeight = kPillHeight;
     o.customFrame = true;
+    o.transparent = true;
     o.resizable = false;
     o.topmost = true;
     o.toolWindow = true;
     o.titleBar = kBarHeight;
     create(o);
-    // top centre of the primary monitor
-    MONITORINFO mi{sizeof mi};
-    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
     RECT r{};
     GetWindowRect(hwnd_, &r);
-    SetWindowPos(hwnd_, HWND_TOPMOST, (mi.rcWork.left + mi.rcWork.right - (r.right - r.left)) / 2,
-                 mi.rcWork.top + 8, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    const int w = r.right - r.left;
+    // where it was left, else at the top centre of the primary monitor
+    POINT place{};
+    if (gPlace && MonitorFromPoint(*gPlace, MONITOR_DEFAULTTONULL)) {
+        place = *gPlace;
+    } else {
+        const RECT area = workArea(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+        place = {(area.left + area.right) / 2, area.top + 8};
+    }
+    SetWindowPos(hwnd_, HWND_TOPMOST, place.x - w / 2, place.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     DragAcceptFiles(hwnd_, TRUE);
     show(false);
+}
+
+void IndicatorWindow::rememberPlace() const {
+    RECT r{};
+    GetWindowRect(hwnd_, &r);
+    gPlace = POINT{(r.left + r.right) / 2, r.top};
+}
+
+void IndicatorWindow::resizeIsland() {
+    options_.titleBar = collapsed_ ? kPillHeight : kBarHeight;
+    if (collapsed_)
+        resizeToDips(kPillWidth, kPillHeight);
+    else
+        resizeToDips(kBarWidth, panel_ == Panel::None ? kBarHeight : kExpandedHeight);
+    invalidate();
+}
+
+void IndicatorWindow::collapse(bool collapsed) {
+    collapsed_ = collapsed;
+    panel_ = Panel::None;
+    ui_.clearFocus();
+    resizeIsland();
 }
 
 void IndicatorWindow::refresh() {
@@ -160,13 +207,52 @@ void IndicatorWindow::refresh() {
 
 void IndicatorWindow::select(Panel panel) {
     panel_ = panel_ == panel ? Panel::None : panel;
-    resizeToDips(kBarWidth, panel_ == Panel::None ? kBarHeight : kExpandedHeight);
+    resizeIsland();
     if (panel_ == Panel::Chat) ui_.focus("chat.input");
     invalidate();
 }
 
 LRESULT IndicatorWindow::handle(UINT m, WPARAM w, LPARAM l) {
     if (m == WM_SYSCOMMAND && ((w & 0xFFF0) == SC_MINIMIZE || (w & 0xFFF0) == SC_CLOSE)) return 0;
+    // only the person at this computer moves the island
+    if ((m == WM_NCLBUTTONDOWN || m == WM_SYSCOMMAND) && input::currentMessageIsRemote() &&
+        (m == WM_NCLBUTTONDOWN || (w & 0xFFF0) == SC_MOVE))
+        return 0;
+    // dragged, it stays whole on the screen the pointer is on: also on another one
+    if (m == WM_MOVING) {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        auto r = reinterpret_cast<RECT*>(l);
+        *r = keepInside(*r, workArea(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)));
+        return TRUE;
+    }
+    // and however else it is placed or resized, never partly outside
+    if (m == WM_WINDOWPOSCHANGING) {
+        auto position = reinterpret_cast<WINDOWPOS*>(l);
+        if (!(position->flags & SWP_NOMOVE) || !(position->flags & SWP_NOSIZE)) {
+            RECT now{};
+            GetWindowRect(hwnd_, &now);
+            const LONG x = position->flags & SWP_NOMOVE ? now.left : position->x;
+            const LONG y = position->flags & SWP_NOMOVE ? now.top : position->y;
+            const LONG cx = position->flags & SWP_NOSIZE ? now.right - now.left : position->cx;
+            const LONG cy = position->flags & SWP_NOSIZE ? now.bottom - now.top : position->cy;
+            const RECT wanted{x, y, x + cx, y + cy};
+            const RECT kept = keepInside(wanted, workArea(MonitorFromRect(&wanted, MONITOR_DEFAULTTONEAREST)));
+            if (kept.left != x || kept.top != y) {
+                position->x = kept.left;
+                position->y = kept.top;
+                position->flags &= ~SWP_NOMOVE;
+            }
+        }
+    }
+    if (m == WM_EXITSIZEMOVE) rememberPlace();
+    // a screen was removed or changed: back inside
+    if (m == WM_DISPLAYCHANGE || m == WM_SETTINGCHANGE) {
+        RECT r{};
+        GetWindowRect(hwnd_, &r);
+        SetWindowPos(hwnd_, nullptr, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        invalidate();
+    }
     if (m == WM_DROPFILES) {
         const auto dropped = FilesPanel::droppedFiles(reinterpret_cast<HDROP>(w));
         auto manager = session_->transfers();
@@ -186,10 +272,31 @@ LRESULT IndicatorWindow::handle(UINT m, WPARAM w, LPARAM l) {
     return Window::handle(m, w, l);
 }
 
+// The island reduced: the live dot, which also drags it, and the button that opens it.
+void IndicatorWindow::pill(Ui& ui) {
+    Canvas& c = ui.c;
+    const HostSnapshot s = session_->snapshot();
+    const Rect all = clientRect();
+    c.fill(all, Color(kPanel, 0.94f), all.h / 2);
+    c.stroke(all, kLineStrong, all.h / 2);
+    const Color live(s.interrupted ? kWarning : kDanger);
+    c.circle(24, all.cy(), 10, live.alpha(0.25f));
+    c.circle(24, all.cy(), 5.5f, live);
+    if (session_->unreadChat() > 0) c.circle(46, all.cy(), 4, Color(kBlue));
+    if (ui.iconButton("ind.expand", {all.right() - 38, all.cy() - 16, 32, 32}, icon::kChevronDown, L"",
+                      ButtonKind::Ghost))
+        ui.defer([this] { collapse(false); });
+}
+
 void IndicatorWindow::draw(Ui& ui) {
+    if (collapsed_) return pill(ui);
     Canvas& c = ui.c;
     const HostSnapshot s = session_->snapshot();
     Rect all = clientRect();
+    // round like the toolbar of whoever is connected
+    const float radius = panel_ == Panel::None ? all.h / 2 : kBarHeight / 2;
+    c.fill(all, Color(kPanel, 0.96f), radius);
+    c.stroke(all, kLineStrong, radius);
     Rect bar = all.takeTop(kBarHeight);
     Rect in = bar.inset(14, 12);
 
@@ -210,6 +317,9 @@ void IndicatorWindow::draw(Ui& ui) {
                           panel_ == panel ? ButtonKind::Light : ButtonKind::Ghost, enabled, badge))
             ui.defer([this, panel] { select(panel); });
     };
+    if (ui.iconButton("ind.collapse", in.takeRight(40, 6), icon::kChevronUp,
+                      panel_ == Panel::None ? L"" : tr(L"Riduci", L"Collapse"), ButtonKind::Ghost))
+        ui.defer([this] { collapse(true); });
     button("ind.files", icon::kFolder, tr(L"File", L"Files"), Panel::Files,
            s.permissions.files || s.permissions.shared);
     button("ind.chat", icon::kChat, tr(L"Chat", L"Chat"), Panel::Chat, true,

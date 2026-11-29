@@ -6,6 +6,9 @@
 
 namespace fd::ui {
 
+// `window` moved, without changing size, so that it lies inside `area`.
+RECT keepInside(RECT window, const RECT& area);
+
 class RequestWindow : public Window {
 public:
     explicit RequestWindow(std::shared_ptr<HostSession> session);
@@ -40,6 +43,11 @@ protected:
 private:
     enum class Panel { None, Permissions, Chat, Files };
     void select(Panel panel);
+    void collapse(bool collapsed);
+    void resizeIsland();
+    void pill(Ui& ui);
+    void rememberPlace() const;
+    bool collapsed_ = false;  // reduced to a small pill: still visible, out of the way
     std::shared_ptr<HostSession> session_;
     ChatPanel chat_;
     FilesPanel files_{false};
