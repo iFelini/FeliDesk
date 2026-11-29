@@ -124,6 +124,13 @@ bool SessionBase::sendChatFile(const fs::path& file) {
     return true;
 }
 
+std::string SessionBase::remoteName() const {
+    if (const auto device = services_.config().device(peerId_); device && !device->alias.empty())
+        return device->alias;
+    const std::string name = peerLabel();
+    return name.empty() ? std::string("PC") : name;
+}
+
 std::string SessionBase::folderName() const {
     {
         std::lock_guard lock(mutex_);

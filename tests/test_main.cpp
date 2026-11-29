@@ -47,6 +47,7 @@
 #include "ui/panels.h"
 #include "ui/session_window.h"
 #include "ui/host_windows.h"
+#include "ui/snap.h"
 #include "ui/changelog.h"
 #include "ui/shortcuts.h"
 #include "version.h"
@@ -66,6 +67,7 @@ bool gInput = false;
 bool gStun = false;
 bool gViews = false;
 bool gSound = false;
+bool gScreen = false;
 int gPerfSeconds = 0;
 
 #define CHECK(cond)                                                          \
@@ -2805,6 +2807,17 @@ void testOwnerMouse() {
     CHECK(at(ui::keepInside({-300, -50, 340, 14}, screen), 0, 0));
     CHECK(at(ui::keepInside({1800, 1030, 2440, 1094}, screen), 1280, 976));
     CHECK(at(ui::keepInside({-200, 10, 440, 74}, left), -640, 10));
+    // dragged: drawn to the edges when near, free elsewhere, never outside
+    CHECK(ui::snapAxis(500, 100, 0, 1000, 32, 8) == 500);
+    CHECK(ui::snapAxis(39, 100, 0, 1000, 32, 8) == 8 && ui::snapAxis(-900, 100, 0, 1000, 32, 8) == 8);
+    CHECK(ui::snapAxis(41, 100, 0, 1000, 32, 8) == 41);
+    CHECK(ui::snapAxis(861, 100, 0, 1000, 32, 8) == 892 && ui::snapAxis(5000, 100, 0, 1000, 32, 8) == 892);
+    CHECK(ui::snapAxis(0, 2000, 0, 1000, 32, 8) == -500);  // too long for the area: centred
+    CHECK(at(ui::snapInside({1260, 20, 1900, 84}, screen, 32, 8), 1272, 8));
+    CHECK(at(ui::snapInside({600, 990, 1240, 1054}, screen, 32, 8), 600, 968));
+    // another screen only when pushed well past the edge
+    CHECK(!ui::pushedThrough({1919, 500}, screen, 80) && !ui::pushedThrough({1990, 500}, screen, 80));
+    CHECK(ui::pushedThrough({2001, 500}, screen, 80) && ui::pushedThrough({-81, 500}, screen, 80));
 }
 
 // The viewer is told where the owner's pointer is and when they are using the mouse. Nothing
@@ -2823,13 +2836,45 @@ void testOwnerSession() {
     CHECK(waitFor([&] { return v->owner().known; }, 5000));
     POINT here{};
     GetCursorPos(&here);
+    auto host = pair->host->hostSession();
+    REQUIRE(host != nullptr);
+    CHECK(!host->viewerPointer());
+    // each calls the other by the name their computer gives itself, or by the one given here
+    CHECK(v->remoteName() == "Host di prova" && host->remoteName() == "Viewer di prova");
+    pair->host->config().upsertDevice({pair->viewer->myId(), "Viewer di prova", "Marco", "", false, 0});
+    CHECK(host->remoteName() == "Marco" && host->ownName() == "Host di prova");
     input::ownerMouse().event(false, WM_LBUTTONDOWN, here, steadyMs());
     CHECK(waitFor([&] { return v->owner().active; }, 2000));
     const uint64_t since = steadyMs();
-    CHECK(waitFor([&] { return !v->owner().active; }, 4000));
+    {
+        // aimed where the pointer already is, in case it were let through
+        MONITORINFO mi{sizeof mi};
+        GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+        const RECT& m = mi.rcMonitor;
+        if (PtInRect(&m, here)) {
+            InputEvent move{};
+            move.type = static_cast<uint8_t>(InputType::MouseMove);
+            move.x = static_cast<uint16_t>(MulDiv(here.x - m.left, 65535, m.right - m.left - 1));
+            move.y = static_cast<uint16_t>(MulDiv(here.y - m.top, 65535, m.bottom - m.top - 1));
+            v->sendInput(move);
+            CHECK(waitFor([&] { return host->viewerPointer().has_value(); }, 1000));
+            const auto at = host->viewerPointer();
+            CHECK(at && std::abs(at->x - here.x) <= 2 && std::abs(at->y - here.y) <= 2);
+        }
+    }
+    LASTINPUTINFO before{sizeof before, 0}, after{sizeof after, 0};
+    GetLastInputInfo(&before);
+    const bool freed = waitFor([&] { return !v->owner().active; }, 4000);
     const uint64_t held = steadyMs() - since;
-    std::printf("    free again after %llu ms\n", static_cast<unsigned long long>(held));
-    CHECK(held > 1700 && held < 2600);
+    GetLastInputInfo(&after);
+    // as in the views: this computer's real mouse counts too
+    if (before.dwTime == after.dwTime) {
+        std::printf("    free again after %llu ms\n", static_cast<unsigned long long>(held));
+        CHECK(freed);
+        CHECK(held > 1700 && held < 2600);
+    } else {
+        std::printf("    skipped: this computer was in use, the mouse could not rest\n");
+    }
     v->disconnect();
 }
 
@@ -2864,33 +2909,12 @@ void testOwnerViews() {
         std::printf("    view: %s\n", pathUtf8(tempRoot() / name).c_str());
     };
     {
-        // the island shows on this screen for a few seconds: it cannot be placed outside it
+        // with --screen the island shows here for a few seconds, to try what keeps it inside
         ui::IndicatorWindow island(host);
+        if (!gScreen) island.unconfined();
         island.open();
         pump(600);
         shot(island.hwnd(), L"island.png");
-        {  // and as it appears on the screen, over whatever is behind it
-            RECT r{};
-            GetWindowRect(island.hwnd(), &r);
-            InflateRect(&r, 12, 8);
-            Bitmap seen;
-            seen.width = r.right - r.left;
-            seen.height = r.bottom - r.top;
-            seen.bgra.resize(static_cast<size_t>(seen.width) * seen.height * 4);
-            BITMAPINFO bi{{sizeof(BITMAPINFOHEADER), seen.width, -seen.height, 1, 32, BI_RGB}};
-            HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
-            HBITMAP target = CreateCompatibleBitmap(screen, seen.width, seen.height);
-            HGDIOBJ previous = SelectObject(dc, target);
-            BitBlt(dc, 0, 0, seen.width, seen.height, screen, r.left, r.top, SRCCOPY | CAPTUREBLT);
-            SelectObject(dc, previous);
-            GetDIBits(screen, target, 0, seen.height, seen.bgra.data(), &bi, DIB_RGB_COLORS);
-            DeleteObject(target);
-            DeleteDC(dc);
-            ReleaseDC(nullptr, screen);
-            for (size_t i = 3; i < seen.bgra.size(); i += 4) seen.bgra[i] = 255;
-            const Bytes png = encodePng(seen);
-            writeFileAtomic(tempRoot() / L"island-screen.png", png.data(), png.size());
-        }
         const float scale = GetDpiForWindow(island.hwnd()) / 96.0f;
         auto click = [&](float x, float y) {
             const LPARAM at = MAKELPARAM(static_cast<int>(x * scale), static_cast<int>(y * scale));
@@ -2914,11 +2938,25 @@ void testOwnerViews() {
             return r.left >= mi.rcWork.left && r.top >= mi.rcWork.top && r.right <= mi.rcWork.right &&
                    r.bottom <= mi.rcWork.bottom;
         };
+        // the six dots, as with the pointer over a free part; painted before the message that
+        // says the pointer left (the real one is elsewhere) is read
+        auto hovered = [&](float x, float y, const wchar_t* name) {
+            SendMessageW(island.hwnd(), WM_MOUSEMOVE, 0,
+                         MAKELPARAM(static_cast<int>(x * scale), static_cast<int>(y * scale)));
+            UpdateWindow(island.hwnd());
+            Sleep(150);
+            shot(island.hwnd(), name);
+            pump(100);
+        };
+        hovered(200, 32, L"island-hover.png");
         // "collapse": left of the Disconnect button
-        for (float x = 488; x > 440 && size().right - size().left > 300 * scale; x -= 12) click(x, 32);
+        for (float x = 528; x > 480 && size().right - size().left > 300 * scale; x -= 12) click(x, 32);
         CHECK(host->snapshot().state == HostState::Active);  // it was not the Disconnect button
-        CHECK(size().right - size().left < 140 * scale);
+        CHECK(size().right - size().left < 200 * scale);
+        pump(200);
         shot(island.hwnd(), L"island-pill.png");
+        hovered(82, 20, L"island-pill-hover.png");
+        if (gScreen) {
         for (POINT away : {POINT{-30000, -30000}, POINT{30000, 30000}, POINT{-40, 500}}) {
             SetWindowPos(island.hwnd(), nullptr, away.x, away.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             pump(100);
@@ -2941,10 +2979,26 @@ void testOwnerViews() {
             const RECT r = size();
             CHECK(r.left >= screen.left && r.right <= screen.right && r.top >= screen.top && inside());
         }
+        // against the bottom edge, it stays there when it grows again
+        SetWindowPos(island.hwnd(), nullptr, 600, 30000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        pump(150);
+        }
         // the button of the pill opens it again, also near the edge
         const RECT reduced = size();
         click((reduced.right - reduced.left) / scale - 22, 20);
-        CHECK(size().right - size().left > 500 * scale && inside());
+        CHECK(size().right - size().left > 500 * scale && (!gScreen || inside()));
+        // the two marks the owner sees: left out of the picture sent, and the mouse goes through
+        ui::PointerMark guest(ui::kMyPointer), mine(ui::kOwnerPointer, false);
+        guest.place({-4000, 300}, L"PC di Marco", false);
+        mine.place({-4000, 400}, L"Il mio computer", false);
+        pump(300);
+        DWORD affinity = 0;
+        CHECK(GetWindowDisplayAffinity(guest.hwnd(), &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE);
+        const auto style = GetWindowLongPtrW(guest.hwnd(), GWL_EXSTYLE);
+        CHECK((style & WS_EX_TRANSPARENT) && (style & WS_EX_LAYERED) && (style & WS_EX_NOACTIVATE));
+        shot(mine.hwnd(), L"mark.png");
+        guest.conceal();
+        CHECK(!guest.visible());
         island.destroy();
     }
     // the window of whoever controls, with the owner's pointer
@@ -2966,14 +3020,70 @@ void testOwnerViews() {
         }
     };
     refresh(1500);
+    // the toolbar is dragged by any free part and snaps to the edges (only watching: nothing
+    // posted here reaches the other computer)
+    host->setPermissions({true, false, false, false, false, false});
+    CHECK(waitFor([&] { return !v->snapshot().permissions.control; }, 3000));
+    refresh(500);
+    {
+        const float k = GetDpiForWindow(window.hwnd()) / 96.0f;
+        RECT client{};
+        GetClientRect(window.hwnd(), &client);
+        const float w = client.right / k, h = client.bottom / k;
+        auto send = [&](UINT message, float x, float y) {
+            PostMessageW(window.hwnd(), message, message == WM_LBUTTONUP ? 0 : MK_LBUTTON,
+                         MAKELPARAM(static_cast<int>(x * k), static_cast<int>(y * k)));
+            pump(120);
+        };
+        auto drag = [&](float fromX, float fromY, float toX, float toY) {
+            send(WM_LBUTTONDOWN, fromX, fromY);
+            send(WM_MOUSEMOVE, (fromX + toX) / 2, (fromY + toY) / 2);
+            send(WM_MOUSEMOVE, toX, toY);
+            send(WM_LBUTTONUP, toX, toY);
+            refresh(200);
+        };
+        ui::Rect bar = window.toolbarRect();
+        CHECK(std::abs(bar.y - 10) < 1 && std::abs(bar.cx() - w / 2) < 2);
+        drag(bar.x + 12, bar.cy(), w - 3, h - 3);
+        bar = window.toolbarRect();
+        CHECK(std::abs(bar.right() - (w - 10)) < 1 && std::abs(bar.bottom() - (h - 10)) < 1);
+        shot(window.hwnd(), L"bar-corner.png");
+        drag(bar.x + 12, bar.cy(), -500, 300);
+        bar = window.toolbarRect();
+        CHECK(std::abs(bar.x - 10) < 1 && bar.y > 200 && bar.bottom() < h);
+        // folded: the button, then the pill is dragged without opening, then pressed to open
+        send(WM_LBUTTONDOWN, bar.right() - 86, bar.cy());
+        send(WM_LBUTTONUP, bar.right() - 86, bar.cy());
+        refresh(200);
+        ui::Rect pill = window.toolbarRect();
+        CHECK(pill.w < 120);
+        drag(pill.cx(), pill.cy(), w - 3, 3);
+        pill = window.toolbarRect();
+        CHECK(pill.w < 120 && std::abs(pill.right() - (w - 10)) < 1 && std::abs(pill.y - 10) < 1);
+        send(WM_LBUTTONDOWN, pill.cx(), pill.cy());
+        send(WM_LBUTTONUP, pill.cx(), pill.cy());
+        refresh(200);
+        CHECK(window.toolbarRect().w > 500);
+    }
+    host->setPermissions({true, true, false, false, false, false});
+    CHECK(waitFor([&] { return v->owner().known && v->snapshot().permissions.control; }, 5000));
+    refresh(500);
     // a place in the middle of the shown screen, as if the owner had moved there
     const POINT middle{900, 500};
     input::ownerMouse().event(false, WM_LBUTTONDOWN, middle, steadyMs());
     CHECK(waitFor([&] { return v->owner().active; }, 2000));
     refresh(500);
     shot(window.hwnd(), L"owner-active.png");
+    LASTINPUTINFO before{sizeof before, 0}, after{sizeof after, 0};
+    GetLastInputInfo(&before);
     refresh(2300);
-    CHECK(!v->owner().active);
+    GetLastInputInfo(&after);
+    // the hook of this computer sees its real mouse too: resting can only be told if nobody
+    // touched it meanwhile
+    if (before.dwTime == after.dwTime)
+        CHECK(!v->owner().active);
+    else
+        std::printf("    skipped: this computer was in use, the mouse could not rest\n");
     shot(window.hwnd(), L"owner-resting.png");
     window.detach();
     window.destroy();
@@ -3064,6 +3174,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--stun") gStun = true;
         else if (a == L"--views") gViews = true;
         else if (a == L"--sound") gSound = true;
+        else if (a == L"--screen") gScreen = true;
         else if (a == L"--perf" && i + 1 < argc) gPerfSeconds = _wtoi(argv[++i]);
         else if (a == L"--filter" && i + 1 < argc) filter = narrow(argv[++i]);
     }

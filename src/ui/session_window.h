@@ -25,6 +25,7 @@ public:
     void refresh();  // engine state changed
     void detach();   // stop receiving callbacks before the window goes away
     const std::shared_ptr<ViewerSession>& session() const { return session_; }
+    Rect toolbarRect() const;  // where the toolbar, or the pill it folds into, is
 
 protected:
     void draw(Ui& ui) override;
@@ -38,6 +39,13 @@ private:
 
     void attachOutput();
     void toolbar(Ui& ui, const ViewerSnapshot& s);
+    // Dragging the toolbar by any part that is not a button.
+    void moveToolbar(Ui& ui);
+    void holdToolbar(Ui& ui);
+    void grip(Ui& ui, float x, float cy);
+    bool barHeld_ = false, barMoved_ = false;
+    float barHoldX_ = 0, barHoldY_ = 0, barPressX_ = 0, barPressY_ = 0;
+    int barItems_ = 11;
     void popup(Ui& ui, const ViewerSnapshot& s);
     void audioPopup(Ui& ui, Rect in, const ViewerSnapshot& s);
     float mixerHeight(const ViewerSnapshot& s) const;

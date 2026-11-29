@@ -1,11 +1,15 @@
 #include "ui/host_windows.h"
 
+#include <windowsx.h>
+
 #include <algorithm>
 #include <optional>
 #include <thread>
 
 #include "input/remote_guard.h"
 #include "ui/app.h"
+#include "ui/session_window.h"  // the colours of the two pointers
+#include "ui/snap.h"
 #include "ui/strings.h"
 
 namespace fd::ui {
@@ -13,8 +17,12 @@ namespace fd::ui {
 using namespace theme;
 
 namespace {
-constexpr float kBarWidth = 640, kBarHeight = 64, kExpandedHeight = 540;
-constexpr float kPillWidth = 104, kPillHeight = 40;
+constexpr float kBarWidth = 680, kBarHeight = 64, kExpandedHeight = 540;
+constexpr float kPillWidth = 164, kPillHeight = 40;
+// in DIPs: the distance kept from the edges, how near they draw the island, and how far it
+// must be pushed beyond one to cross to another screen
+constexpr float kEdgeMargin = 8, kEdgeSnap = 32, kCrossForce = 80;
+constexpr UINT_PTR kMarkTimer = 21;
 // where the owner left the island: kept for the next session (centre and top)
 std::optional<POINT> gPlace;
 
@@ -130,7 +138,54 @@ void RequestWindow::draw(Ui& ui) {
     if (!armed) ui.animate();
 }
 
-IndicatorWindow::IndicatorWindow(std::shared_ptr<HostSession> session) : session_(std::move(session)) {}
+void PointerMark::place(POINT desktop, const std::wstring& name, bool dimmed) {
+    const bool changed = name != name_ || dimmed != dimmed_;
+    name_ = name;
+    dimmed_ = dimmed;
+    if (!hwnd()) {
+        WindowOptions o;
+        o.title = L"FeliDesk";
+        o.width = o.minWidth = 260;
+        o.height = o.minHeight = 52;
+        o.customFrame = o.transparent = o.topmost = o.clickThrough = true;
+        o.resizable = false;
+        o.outOfCapture = outOfCapture_;
+        if (!create(o)) return;
+    }
+    if (desktop.x != at_.x || desktop.y != at_.y || !visible()) {
+        at_ = desktop;
+        const float scale = GetDpiForWindow(hwnd_) / 96.0f;
+        // the tip of the arrow, drawn at (6, 4), lies on the spot
+        SetWindowPos(hwnd_, HWND_TOPMOST, desktop.x - static_cast<int>(6 * scale),
+                     desktop.y - static_cast<int>(4 * scale), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (!visible())
+        show(false);
+    else if (changed)
+        invalidate();
+}
+
+void PointerMark::conceal() {
+    if (hwnd() && visible()) hide();
+}
+
+void PointerMark::draw(Ui& ui) {
+    Canvas& c = ui.c;
+    const float opacity = dimmed_ ? 0.6f : 1.0f;
+    const char* arrow = "M4 2 L4 19.5 L8.6 15.4 L11.6 22 L15 20.4 L12.1 14 L18.5 14 Z";
+    const Rect r{1.4f, 1.7f, 27, 27};
+    c.path(arrow, r, Color(colour_, opacity), 1, true);
+    c.path(arrow, r, Color(kWhite, opacity), 1.6f);
+    const float w = std::min(clientRect().w - 24, c.textWidth(name_, 11.5f, Weight::SemiBold) + 18);
+    const Rect tag{20, 27, w, 20};
+    c.fill(tag, Color(colour_, opacity), 10);
+    c.pushClip(tag);
+    c.text(name_, {tag.x + 9, tag.y, 1000, tag.h}, {11.5f, Weight::SemiBold, Color(kInk, opacity)});
+    c.popClip();
+}
+
+IndicatorWindow::IndicatorWindow(std::shared_ptr<HostSession> session)
+    : session_(std::move(session)), viewerMark_(kMyPointer), ownerMark_(kOwnerPointer) {}
 
 void IndicatorWindow::open() {
     WindowOptions o;
@@ -151,7 +206,9 @@ void IndicatorWindow::open() {
     const int w = r.right - r.left;
     // where it was left, else at the top centre of the primary monitor
     POINT place{};
-    if (gPlace && MonitorFromPoint(*gPlace, MONITOR_DEFAULTTONULL)) {
+    if (!confined_) {
+        place = {-4000, 40};
+    } else if (gPlace && MonitorFromPoint(*gPlace, MONITOR_DEFAULTTONULL)) {
         place = *gPlace;
     } else {
         const RECT area = workArea(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
@@ -159,7 +216,28 @@ void IndicatorWindow::open() {
     }
     SetWindowPos(hwnd_, HWND_TOPMOST, place.x - w / 2, place.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     DragAcceptFiles(hwnd_, TRUE);
+    SetTimer(hwnd_, kMarkTimer, 16, nullptr);
     show(false);
+}
+
+// On the controlled screen: where the person connected points, and, once their movements
+// have taken the pointer elsewhere, where the owner had left it.
+void IndicatorWindow::updateMarks() {
+    const auto viewer = session_->viewerPointer();
+    if (!viewer) {
+        viewerMark_.conceal();
+        ownerMark_.conceal();
+        return;
+    }
+    const bool active = input::ownerMouse().active(steadyMs());
+    viewerMark_.place(*viewer, widen(session_->remoteName()), active);
+    const auto owner = input::ownerMouse().position();
+    POINT now{};
+    GetCursorPos(&now);
+    if (!active && owner && (std::abs(owner->x - now.x) > 12 || std::abs(owner->y - now.y) > 12))
+        ownerMark_.place(*owner, widen(session_->ownName()), false);
+    else
+        ownerMark_.conceal();
 }
 
 void IndicatorWindow::rememberPlace() const {
@@ -168,12 +246,24 @@ void IndicatorWindow::rememberPlace() const {
     gPlace = POINT{(r.left + r.right) / 2, r.top};
 }
 
+// A new size without leaving the edge the island rests against.
 void IndicatorWindow::resizeIsland() {
-    options_.titleBar = collapsed_ ? kPillHeight : kBarHeight;
-    if (collapsed_)
-        resizeToDips(kPillWidth, kPillHeight);
-    else
-        resizeToDips(kBarWidth, panel_ == Panel::None ? kBarHeight : kExpandedHeight);
+    const float scale = dpiScale();
+    const int w = static_cast<int>((collapsed_ ? kPillWidth : kBarWidth) * scale);
+    const int h = static_cast<int>(
+        (collapsed_ ? kPillHeight : panel_ == Panel::None ? kBarHeight : kExpandedHeight) * scale);
+    RECT now{};
+    GetWindowRect(hwnd_, &now);
+    const RECT area = workArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
+    const int resting = static_cast<int>((kEdgeMargin + 2) * scale);
+    int x = (now.left + now.right - w) / 2, y = now.top;
+    if (now.left - area.left <= resting)
+        x = now.left;
+    else if (area.right - now.right <= resting)
+        x = now.right - w;
+    if (area.bottom - now.bottom <= resting) y = now.bottom - h;
+    SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    rememberPlace();
     invalidate();
 }
 
@@ -214,20 +304,42 @@ void IndicatorWindow::select(Panel panel) {
 
 LRESULT IndicatorWindow::handle(UINT m, WPARAM w, LPARAM l) {
     if (m == WM_SYSCOMMAND && ((w & 0xFFF0) == SC_MINIMIZE || (w & 0xFFF0) == SC_CLOSE)) return 0;
-    // only the person at this computer moves the island
-    if ((m == WM_NCLBUTTONDOWN || m == WM_SYSCOMMAND) && input::currentMessageIsRemote() &&
-        (m == WM_NCLBUTTONDOWN || (w & 0xFFF0) == SC_MOVE))
+    // Dragged by any part that is not a button, by the owner or by whoever is connected. The
+    // system moves the window; it only needs to be told that this is its title bar.
+    if (m == WM_NCHITTEST) return HTCLIENT;
+    if (m == WM_LBUTTONDOWN) {
+        const float x = GET_X_LPARAM(l) / dpiScale(), y = GET_Y_LPARAM(l) / dpiScale();
+        if (y < (collapsed_ ? kPillHeight : kBarHeight) && !ui_.isInteractive(x, y)) {
+            POINT p{};
+            GetCursorPos(&p);
+            ReleaseCapture();
+            SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
+            return 0;
+        }
+    }
+    if (m == WM_TIMER && w == kMarkTimer) {
+        updateMarks();
         return 0;
-    // dragged, it stays whole on the screen the pointer is on: also on another one
+    }
+    if (m == WM_ENTERSIZEMOVE) dragScreen_ = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    // never partly outside, drawn to the edges; another screen only when pushed through
     if (m == WM_MOVING) {
         POINT cursor{};
         GetCursorPos(&cursor);
+        const float scale = dpiScale();
+        MONITORINFO mi{sizeof mi};
+        if (!dragScreen_ || !GetMonitorInfoW(dragScreen_, &mi) ||
+            pushedThrough(cursor, mi.rcMonitor, static_cast<int>(kCrossForce * scale))) {
+            if (HMONITOR other = MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL)) dragScreen_ = other;
+            if (!dragScreen_) dragScreen_ = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        }
         auto r = reinterpret_cast<RECT*>(l);
-        *r = keepInside(*r, workArea(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)));
+        *r = snapInside(*r, workArea(dragScreen_), static_cast<int>(kEdgeSnap * scale),
+                        static_cast<int>(kEdgeMargin * scale));
         return TRUE;
     }
     // and however else it is placed or resized, never partly outside
-    if (m == WM_WINDOWPOSCHANGING) {
+    if (m == WM_WINDOWPOSCHANGING && confined_) {
         auto position = reinterpret_cast<WINDOWPOS*>(l);
         if (!(position->flags & SWP_NOMOVE) || !(position->flags & SWP_NOSIZE)) {
             RECT now{};
@@ -272,20 +384,38 @@ LRESULT IndicatorWindow::handle(UINT m, WPARAM w, LPARAM l) {
     return Window::handle(m, w, l);
 }
 
-// The island reduced: the live dot, which also drags it, and the button that opens it.
+// The six dots that say "hold here": shown while the pointer is over the island, all of which
+// (buttons aside) can be dragged.
+void IndicatorWindow::grip(Ui& ui, float x, float cy) {
+    const Rect all = clientRect();
+    if (!all.contains(ui.in.x, ui.in.y)) return;
+    if (ui.in.y < (collapsed_ ? kPillHeight : kBarHeight) && !ui.isInteractive(ui.in.x, ui.in.y))
+        ui.setCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+    for (int column = 0; column < 2; ++column)
+        for (int row = -1; row <= 1; ++row)
+            ui.c.circle(x + column * 5.0f, cy + row * 5.0f, 1.5f, kTextSoft);
+}
+
+// The island reduced: the live dot, the length of the session and the button that opens it,
+// the two round ends at the same distance from every side.
 void IndicatorWindow::pill(Ui& ui) {
     Canvas& c = ui.c;
     const HostSnapshot s = session_->snapshot();
     const Rect all = clientRect();
+    constexpr float round = 28;
+    const float edge = (all.h - round) / 2;
     c.fill(all, Color(kPanel, 0.94f), all.h / 2);
     c.stroke(all, kLineStrong, all.h / 2);
     const Color live(s.interrupted ? kWarning : kDanger);
-    c.circle(24, all.cy(), 10, live.alpha(0.25f));
-    c.circle(24, all.cy(), 5.5f, live);
-    if (session_->unreadChat() > 0) c.circle(46, all.cy(), 4, Color(kBlue));
-    if (ui.iconButton("ind.expand", {all.right() - 38, all.cy() - 16, 32, 32}, icon::kChevronDown, L"",
+    c.circle(edge + round / 2, all.cy(), round / 2, live.alpha(0.25f));
+    c.circle(edge + round / 2, all.cy(), 5.5f, live);
+    if (session_->unreadChat() > 0) c.circle(edge + round - 3, edge + 3, 4, Color(kBlue));
+    c.text(formatDuration(s.activeSinceMs ? (steadyMs() - s.activeSinceMs) / 1000 : 0), all,
+           {13, Weight::Medium, kText, Align::Center});
+    if (ui.iconButton("ind.expand", {all.right() - edge - round, edge, round, round}, icon::kChevronDown, L"",
                       ButtonKind::Ghost))
         ui.defer([this] { collapse(false); });
+    grip(ui, edge + round + 7, all.cy());  // after the button: it must know what is one
 }
 
 void IndicatorWindow::draw(Ui& ui) {
@@ -298,14 +428,16 @@ void IndicatorWindow::draw(Ui& ui) {
     c.fill(all, Color(kPanel, 0.96f), radius);
     c.stroke(all, kLineStrong, radius);
     Rect bar = all.takeTop(kBarHeight);
-    Rect in = bar.inset(14, 12);
+    Rect in = bar.inset(12, 12);  // the same room on every side
 
     // "live" dot: someone can see this screen. It is deliberately not animated, because a
     // moving indicator would force a continuous video stream.
     const Color live(s.interrupted ? kWarning : kDanger);
-    c.circle(in.x + 10, bar.cy(), 10, live.alpha(0.25f));
-    c.circle(in.x + 10, bar.cy(), 5.5f, live);
-    in.takeLeft(30);
+    c.circle(in.x + 20, bar.cy(), 20, live.alpha(0.2f));
+    c.circle(in.x + 20, bar.cy(), 6.5f, live);
+    in.takeLeft(40);
+    const float gripX = in.x + 9;
+    in.takeLeft(26);
 
     const std::wstring stop = tr(L"Disconnetti", L"Disconnect");
     const float stopW = ui.buttonWidth(stop, false, 40);
@@ -326,7 +458,7 @@ void IndicatorWindow::draw(Ui& ui) {
            panel_ == Panel::Chat ? 0 : session_->unreadChat());
     button("ind.perms", icon::kShield, tr(L"Permessi", L"Permissions"), Panel::Permissions, true);
 
-    const std::wstring who = widen(s.peerName.empty() ? std::string("PC") : s.peerName);
+    const std::wstring who = widen(session_->remoteName());
     c.text(s.interrupted ? tr(L"Collegamento interrotto…", L"Connection interrupted…")
            : s.permissions.control
                ? who + tr(L" sta controllando questo PC", L" is controlling this PC")
@@ -336,6 +468,7 @@ void IndicatorWindow::draw(Ui& ui) {
                formatDuration(s.activeSinceMs ? (steadyMs() - s.activeSinceMs) / 1000 : 0) + L"  ·  Ctrl+Alt+F12",
            {in.x, bar.y + 33, in.w, 18}, {11.5f, Weight::Light, kTextDim});
 
+    grip(ui, gripX, bar.cy());
     if (panel_ == Panel::None) return;
     c.fill({16, kBarHeight - 1, all.w - 32, 1}, kLine);
     Rect body = all.inset(20, 12);

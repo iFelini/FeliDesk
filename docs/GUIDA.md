@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.9.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.9.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.10.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.10.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -92,19 +92,29 @@ revoca in *Dispositivi › Autorizzati*.
 In alto compare sempre l'**indicatore rosso**, con:
 - **Permessi** (modificabili subito), **Chat**, **File**, **Disconnetti**;
 - la freccia in su lo **riduce** a una piccola pillola con il punto rosso (la freccia in giù lo riapre);
-- si **trascina** dove vuoi, anche su un altro schermo, ma resta sempre per intero dentro lo schermo;
+- si **trascina** da qualunque punto che non sia un pulsante, aperto o ridotto (passandoci sopra
+  compaiono sei puntini): si **aggancia ai bordi** e non esce dallo schermo; con più schermi, per
+  passare all'altro spingi il mouse deciso oltre il bordo;
 - scorciatoia di emergenza **Ctrl+Alt+F12**: interrompe immediatamente la sessione.
 
-Chi è collegato non può spostarlo né ridurlo.
+Anche chi è collegato può spostarlo, ma non ridurlo né riaprirlo.
+
+**Dove punta chi è collegato:** sul PC controllato compare un puntatore **blu** con il suo nome,
+e uno **arancione** con il tuo dove avevi lasciato il mouse. Li vedi solo tu: non entrano
+nell'immagine inviata e i clic li attraversano. Il nome è quello che hai dato a quel computer in
+**Dispositivi**, altrimenti il *Nome di questo computer* impostato sull'altro PC.
 
 **Precedenza al tuo mouse:** appena muovi il mouse, clicchi o usi la rotellina, il mouse di chi è
 collegato viene ignorato finché il tuo non resta fermo per due secondi (la sua tastiera continua a
 funzionare). Un tremolio di uno o due pixel non conta. Vale per mouse e touchpad fisici di questo PC:
 i movimenti fatti da altri programmi, per esempio un altro software di controllo remoto, non contano.
 
-**Per chi si collega:** il proprio puntatore è **blu**, quello del proprietario **arancione** con
-l'etichetta, nel punto in cui lo ha lasciato. Mentre il proprietario usa il mouse il tuo diventa
-grigio e compare un avviso. Servono entrambi i PC con la versione 1.9.0.
+**Per chi si collega:** il proprio puntatore è **blu**, quello del proprietario **arancione** con il
+nome del suo computer, nel punto in cui lo ha lasciato. Mentre il proprietario usa il mouse il tuo
+diventa grigio e compare un avviso. Servono entrambi i PC con la versione 1.9.0 o successiva.
+
+Anche la **barra di chi si collega** si trascina da un punto libero (compaiono i sei puntini) e si
+aggancia ai bordi della finestra, sia aperta sia ridotta.
 
 Chi controlla da remoto **può usare FeliDesk** sul PC controllato per le cose innocue: spostarsi tra
 le pagine, chattare, inviare file (se ha il permesso), cambiare le preferenze video e la lingua,

@@ -43,7 +43,9 @@
 
 ## Controllo da parte del proprietario
 - Indicatore sempre in primo piano durante ogni sessione, non chiudibile: si può solo ridurre a una
-  pillola, sempre visibile e dentro lo schermo. Chi è collegato non può spostarlo né ridurlo.
+  pillola, sempre visibile e dentro lo schermo. Chi è collegato può spostarlo, ma non ridurlo.
+- I puntatori con i nomi mostrati sul PC controllato sono esclusi dall'immagine inviata e non
+  intercettano il mouse.
 - Il mouse del proprietario ha la precedenza: finché lo usa, e per due secondi dopo, movimenti, clic
   e rotellina di chi è collegato vengono ignorati. Non è una misura contro un utente ostile con la
   tastiera: per fermarlo ci sono *Disconnetti* e Ctrl+Alt+F12.

@@ -6,6 +6,19 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.10.0",
+         {{L"Il riquadro sul PC controllato e la barra di chi si collega si trascinano e si agganciano ai bordi.",
+           L"The panel on the controlled computer and the viewer's toolbar can be dragged and snap to the edges."},
+          {L"Sei puntini indicano dove afferrarli.", L"Six dots show where to hold them."},
+          {L"Chi è collegato può spostare il riquadro del PC controllato.",
+           L"The person connected can move the controlled computer's panel."},
+          {L"Sul PC controllato si vede dove punta chi è collegato, con il suo nome.",
+           L"The controlled computer shows where the person connected points, with their name."},
+          {L"Il riquadro ridotto mostra la durata della sessione.", L"The reduced panel shows how long the session lasts."}},
+         {{L"Spazi uguali nel riquadro ridotto.", L"Even spacing in the reduced panel."},
+          {L"I puntatori portano il nome del computer invece di \"Proprietario\".",
+           L"Pointers carry the computer's name instead of \"Owner\"."}},
+         {}},
         {"1.9.0",
          {{L"Mentre il proprietario usa il mouse, chi è collegato aspetta che resti fermo per due secondi.",
            L"While the owner uses the mouse, the person connected waits until it rests for two seconds."},

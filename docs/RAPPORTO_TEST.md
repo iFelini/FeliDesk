@@ -1,6 +1,31 @@
-# FeliDesk 1.9.0 – rapporto dei test
+# FeliDesk 1.10.0 – rapporto dei test
 
-Data: 29 novembre 2026, un solo computer. **La 1.9.0 non è ancora stata provata tra due PC.**
+Data: 29 novembre 2026, un solo computer. **La 1.10.0 non è ancora stata provata tra due PC.**
+
+## Novità
+- Indicatore e barra di chi si collega trascinabili, con aggancio ai bordi e sei puntini.
+- Spazi uguali e durata della sessione nell'indicatore ridotto.
+- Sul PC controllato i puntatori con i nomi; nomi dei computer al posto di "Proprietario".
+
+## Esito: 38 voci, 1080 controlli, 0 errori, viste comprese
+`owner-mouse` (regole di aggancio comprese), `owner-session` (nomi, punto indicato da chi è
+collegato) e `owner-views` (barra trascinata nell'angolo e sul bordo, pillola trascinata senza
+aprirsi e poi aperta; indicatore ridotto e riaperto, sei puntini al passaggio; proprietà dei
+puntatori). Le finestre sono rimaste fuori dallo schermo perché era aperto un gioco. Saltati quelli
+che muovono il mouse, il suono, lo STUN pubblico, le prestazioni e gli appunti (contenevano dati
+non testuali). Nell'ultimo giro sono saltati anche i due controlli sul ritorno del controllo dopo la
+pausa, perché il mouse del PC era in uso: erano passati nel giro precedente, con lo stesso codice
+del programma.
+
+**Non verificati:** il trascinamento dell'indicatore con il mouse e il suo aggancio sullo schermo, il
+passaggio tra due schermi, i puntatori visti sul PC controllato durante una sessione vera (e che non
+compaiano nell'immagine inviata), lo spostamento dell'indicatore da parte di chi è collegato.
+
+---
+
+# Rapporto della versione 1.9.0
+
+Data: 29 novembre 2026, un solo computer.
 
 ## Novità
 - Il mouse del proprietario ha la precedenza fino a due secondi dopo che si è fermato.

@@ -18,6 +18,8 @@ struct WindowOptions {
     bool noActivate = false;
     float titleBar = 64;      // draggable height with a custom frame
     bool transparent = false;  // no frame and no background: the window draws its own shape
+    bool clickThrough = false;    // a mark over the desktop: the mouse goes to what is beneath
+    bool outOfCapture = false;    // seen here, absent from the picture sent to others
     HWND owner = nullptr;
 };
 

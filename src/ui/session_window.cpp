@@ -12,6 +12,7 @@
 #include "input/injector.h"
 #include "input/remote_guard.h"
 #include "ui/app.h"
+#include "ui/snap.h"
 #include "ui/strings.h"
 
 namespace fd::ui {
@@ -23,6 +24,11 @@ constexpr UINT kFrame = WM_APP + 20;
 constexpr UINT kCursor = WM_APP + 21;
 constexpr UINT kFullscreenKey = WM_APP + 22;
 constexpr float kPanelWidth = 360;
+constexpr float kBarHeight = 52, kBarStep = 42, kPillWidth = 96, kPillHeight = 28;
+constexpr float kBarMargin = 10, kBarSnap = 28;
+// where the toolbar was left, as a share of the free room: 0 and 1 are the edges, so a bar
+// resting against one stays there when the window changes size
+float gBarX = 0.5f, gBarY = 0.0f;
 SessionWindow* gKeyboardTarget = nullptr;
 }  // namespace
 
@@ -148,6 +154,7 @@ void SessionWindow::draw(Ui& ui) {
     const bool live = s.state == ViewerState::Active || s.state == ViewerState::Reconnecting;
     if (!live || remoteW_ == 0) background(ui.c);
 
+    moveToolbar(ui);
     if (s.state == ViewerState::Active) pointers(ui, s);
 
     if (live) {
@@ -194,7 +201,8 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
     }
     if (sourceW <= 0 || sourceH <= 0) return;
     const float kx = video_.w / sourceW, ky = video_.h / sourceH;
-    const std::wstring ownerName = tr(L"Proprietario", L"Owner");
+    std::wstring ownerName = widen(session_->remoteName());
+    if (ownerName.size() > 28) ownerName = ownerName.substr(0, 27) + L"…";
     auto tag = [&](float x, float y, float opacity) {
         const float w = c.textWidth(ownerName, 11.5f, Weight::SemiBold) + 18;
         const Rect r{std::min(x, video_.right() - w - 2), std::min(y, video_.bottom() - 22), w, 20};
@@ -206,8 +214,11 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
         // only watching: the pointer of the remote screen is the owner's
         if (cursor.visible && !cursor.pixels.empty() && inside(cursor.x, cursor.y)) {
             const Bytes tinted = tintPointer(cursor.pixels, kOwnerPointer);
-            const float x = video_.x + (cursor.x - cursor.hotX) * kx, y = video_.y + (cursor.y - cursor.hotY) * ky;
-            c.bitmap(tinted.data(), cursor.width, cursor.height, {x, y, cursor.width * kx, cursor.height * ky});
+            // never so small that it is lost in a reduced picture
+            const float size = std::max(kx, 0.75f);
+            const float x = video_.x + cursor.x * kx - cursor.hotX * size;
+            const float y = video_.y + cursor.y * ky - cursor.hotY * size;
+            c.bitmap(tinted.data(), cursor.width, cursor.height, {x, y, cursor.width * size, cursor.height * size});
             tag(video_.x + cursor.x * kx + 12, video_.y + cursor.y * ky + 18, 1.0f);
         }
         return;
@@ -232,11 +243,11 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
     c.text(ownerName, {legend.x + meW + 52, legend.y, nameW + 4, legend.h}, {12, Weight::Medium});
     if (paused) {
         const std::wstring text =
-            inside(owner.x, owner.y)
-                ? tr(L"Il proprietario sta usando il mouse: il tuo è in pausa",
-                     L"The owner is using the mouse: yours is paused")
-                : tr(L"Il proprietario usa il mouse su un altro schermo: il tuo è in pausa",
-                     L"The owner is using the mouse on another screen: yours is paused");
+            ownerName +
+            (inside(owner.x, owner.y)
+                 ? tr(L" sta usando il mouse: il tuo è in pausa", L" is using the mouse: yours is paused")
+                 : tr(L" usa il mouse su un altro schermo: il tuo è in pausa",
+                      L" is using the mouse on another screen: yours is paused"));
         const float areaW = clientRect().w - (panel_ == Panel::None ? 0 : kPanelWidth);
         const float w = std::min(areaW - 24, c.textWidth(text, 13, Weight::Medium) + 44);
         const Rect r{(areaW - w) / 2, clientRect().h - 86, w, 36};
@@ -254,31 +265,87 @@ void SessionWindow::togglePanel(Panel panel) {
     invalidate();
 }
 
+Rect SessionWindow::toolbarRect() const {
+    const float w = collapsed_ ? kPillWidth : 8 + 16 + barItems_ * kBarStep + 2 * 13 + 2 + 52 + 8;
+    const float h = collapsed_ ? kPillHeight : kBarHeight;
+    const float areaW = clientRect().w - (panel_ == Panel::None ? 0 : kPanelWidth);
+    auto along = [](float share, float size, float room) {
+        const float free = room - size - 2 * kBarMargin;
+        return free > 0 ? kBarMargin + share * free : (room - size) / 2;
+    };
+    return {std::max(0.0f, along(gBarX, w, areaW)), along(gBarY, h, clientRect().h), w, h};
+}
+
+// Follows the mouse while the toolbar is held: inside the window, drawn to its edges.
+void SessionWindow::moveToolbar(Ui& ui) {
+    if (!barHeld_) return;
+    if (std::abs(ui.in.x - barPressX_) > 4 || std::abs(ui.in.y - barPressY_) > 4) barMoved_ = true;
+    if (barMoved_ && ui.in.x > -9999) {
+        const Rect r = toolbarRect();
+        const float areaW = clientRect().w - (panel_ == Panel::None ? 0 : kPanelWidth);
+        auto share = [](float wanted, float size, float room) {
+            const float at = snapAxis(wanted, size, 0, room, kBarSnap, kBarMargin);
+            const float free = room - size - 2 * kBarMargin;
+            return free > 0 ? std::clamp((at - kBarMargin) / free, 0.0f, 1.0f) : 0.5f;
+        };
+        gBarX = share(ui.in.x - barHoldX_, r.w, areaW);
+        gBarY = share(ui.in.y - barHoldY_, r.h, clientRect().h);
+    }
+    if (!ui.in.down) barHeld_ = false;
+}
+
+// A press on a part of the toolbar that is not a button takes hold of it.
+void SessionWindow::holdToolbar(Ui& ui) {
+    const Rect r = toolbarRect();
+    if (!r.contains(ui.in.x, ui.in.y) || !ui.hovered(r)) return;
+    // the folded pill is one button as a whole: pressed and moved it drags, else it opens
+    const bool free = collapsed_ || !ui.isInteractive(ui.in.x, ui.in.y);
+    if (free && !collapsed_) ui.setCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+    if (free && ui.in.pressed) {
+        releaseRemoteInput();
+        barHeld_ = true;
+        barMoved_ = false;
+        barPressX_ = ui.in.x;
+        barPressY_ = ui.in.y;
+        barHoldX_ = ui.in.x - r.x;
+        barHoldY_ = ui.in.y - r.y;
+    }
+}
+
+// Six dots, while the pointer is over the toolbar.
+void SessionWindow::grip(Ui& ui, float x, float cy) {
+    if (!barHeld_ && !toolbarRect().contains(ui.in.x, ui.in.y)) return;
+    for (int column = 0; column < 2; ++column)
+        for (int row = -1; row <= 1; ++row)
+            ui.c.circle(x + column * 5.0f, cy + row * 5.0f, 1.5f, kTextSoft);
+}
+
 void SessionWindow::toolbar(Ui& ui, const ViewerSnapshot& s) {
     Canvas& c = ui.c;
-    const float areaW = clientRect().w - (panel_ == Panel::None ? 0 : kPanelWidth);
+    const bool multi = s.monitors.size() > 1;
+    const float step = kBarStep;
+    barItems_ = 11 + (multi ? 1 : 0);
+    const bool dragged = barHeld_ && barMoved_;
     if (collapsed_) {
-        const Rect pill{areaW / 2 - 40, 8, 80, 28};
+        const Rect pill = toolbarRect();
         chrome_.push_back(pill);
         c.fill(pill, Color(kPanel, 0.88f), 14);
         c.stroke(pill, kLineStrong, 14);
-        if (ui.clicked("bar.expand", pill)) {
+        if (ui.clicked("bar.expand", pill) && !dragged) {
             collapsed_ = false;
             invalidate();
         }
+        holdToolbar(ui);
+        grip(ui, pill.x + 14, pill.cy());
         c.path(icon::kChevronDown, {pill.cx() - 9, pill.cy() - 9, 18, 18}, kText, 1.8f);
         if (session_->unreadChat() > 0) c.circle(pill.right() - 10, pill.y + 6, 5, Color(kDanger));
         return;
     }
-    const bool multi = s.monitors.size() > 1;
-    const float step = 42;
-    const int count = 11 + (multi ? 1 : 0);
-    const float width = 8 + count * step + 2 * 13 + 2 + 52 + 8;
-    Rect bar{std::max(8.0f, areaW / 2 - width / 2), 10, width, 52};
+    const Rect bar = toolbarRect();
     chrome_.push_back(bar);
     c.fill(bar, Color(kPanel, 0.92f), 26);
     c.stroke(bar, kLineStrong, 26);
-    float x = bar.x + 8;
+    float x = bar.x + 8 + 16;  // room for the six dots
     auto item = [&](const char* id, const char* iconPath, std::wstring_view tip, bool lit, bool enabled = true,
                     int badge = 0) {
         const Rect r{x, bar.y + 8, 36, 36};
@@ -362,6 +429,8 @@ void SessionWindow::toolbar(Ui& ui, const ViewerSnapshot& s) {
     if (ui.iconButton("bar.disconnect", end, icon::kDisconnect, tr(L"Disconnetti", L"Disconnect"),
                       ButtonKind::Danger))
         ui.defer([this] { onClose(); });
+    holdToolbar(ui);  // after the buttons: it must know where they are
+    grip(ui, bar.x + 12, bar.cy());
 }
 
 void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
@@ -379,7 +448,10 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
         }
         w = 380, h = 148 + (mixerOpen_ ? 8 + mixerHeight(s) : 0);
     }
-    const Rect box{std::max(8.0f, areaW / 2 - w / 2), 70, w, h};
+    const Rect bar = toolbarRect();
+    const float below = bar.bottom() + 8;
+    const float top = below + h <= clientRect().h - 8 ? below : std::max(8.0f, bar.y - 8 - h);
+    const Rect box{std::clamp(bar.cx() - w / 2, 8.0f, std::max(8.0f, areaW - w - 8)), top, w, h};
     chrome_.push_back(box);
     // The popup is drawn on top of everything below it and takes the mouse exclusively.
     ui.setPopup(box);
@@ -810,7 +882,7 @@ bool SessionWindow::toNormalized(float x, float y, uint16_t& nx, uint16_t& ny, b
 
 // Returns true if the mouse message was consumed by the remote computer.
 bool SessionWindow::forwardMouse(UINT m, WPARAM w, LPARAM l) {
-    if (!session_->canControl()) return false;
+    if (!session_->canControl() || barHeld_) return false;
     POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     const bool wheel = m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL;
     if (wheel) ScreenToClient(hwnd_, &p);

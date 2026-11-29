@@ -70,6 +70,7 @@ bool Window::create(const WindowOptions& options) {
         style = WS_POPUP;
         ex |= WS_EX_NOREDIRECTIONBITMAP;
     }
+    if (options.clickThrough) ex |= WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 
     // centre on the monitor under the cursor, never larger than its work area
     POINT cursor{};
@@ -82,6 +83,9 @@ bool Window::create(const WindowOptions& options) {
     if (!hwnd_) return false;
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     SetWindowLongPtrW(hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&Window::proc));
+
+    if (options.clickThrough) SetLayeredWindowAttributes(hwnd_, 0, 255, LWA_ALPHA);
+    if (options.outOfCapture) SetWindowDisplayAffinity(hwnd_, WDA_EXCLUDEFROMCAPTURE);
 
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);

@@ -90,6 +90,9 @@ public:
     // Every session has its own folder, "date time - name". What arrives goes there; on the
     // controlled computer it lies inside the shared folder when that permission is granted,
     // and then it is all the other side sees.
+    // How the person on the other side is called here: the name given to their computer
+    // on this one if there is one, else the name their computer gives itself.
+    std::string remoteName() const;
     std::string folderName() const;
     fs::path localFolder() const;  // creates it
     net::PeerStats peerStats() const;

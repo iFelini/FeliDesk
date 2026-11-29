@@ -39,6 +39,10 @@ public:
     void disconnect();                            // any thread: the owner ends the session
     void end(const std::string& reason, bool revoke);                    // executor
     HostSnapshot snapshot() const;
+    // Where the viewer's mouse points on this desktop, whether or not it may move the
+    // pointer right now. Nothing until it has moved, or without the control permission.
+    std::optional<POINT> viewerPointer() const;
+    std::string ownName() const { return services_.config().settings().deviceName; }
     bool ended() const { return snapshot().state == HostState::Ended; }
 
 protected:
@@ -108,6 +112,7 @@ private:
     bool watchingOwner_ = false, ownerWasActive_ = false;
     std::string ownerSent_;
     RECT shown_{};  // the monitor being shown; guarded by mutex_
+    std::optional<POINT> viewerAt_;  // guarded by mutex_
     void reportApps();
     void applyMix(const Json& message);
     uint32_t layout_ = 0;  // keyboard layout last told to the viewer
