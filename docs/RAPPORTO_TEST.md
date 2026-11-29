@@ -1,6 +1,31 @@
-# FeliDesk 1.5.0 – rapporto dei test
+# FeliDesk 1.6.0 – rapporto dei test
 
-Data: 29 novembre 2026, un solo computer. **La 1.5.0 non è ancora stata provata tra due PC.**
+Data: 29 novembre 2026, un solo computer. **La 1.6.0 non è ancora stata provata tra due PC.**
+
+## Correzioni
+- Un messaggio ricevuto con migliaia di livelli di annidamento chiudeva il programma (esaurimento
+  dello stack): il server con circa 20 KB da chiunque ne avesse la chiave, e una sessione approvata,
+  anche di sola visione, con circa 16 KB, nei due versi.
+- Le DLL messe nella cartella del programma venivano caricate all'avvio.
+
+## Esito: 23 test eseguiti, 909 controlli, 0 errori
+Saltati **input-live** e **remote-window** (muovono il mouse), **chat-view**, STUN pubblico e le
+prestazioni. Il nuovo test `hostile-input` verifica il limite, il server, una sessione di sola
+visione con messaggi annidati nei due versi (che poi continua a funzionare), l'opzione di
+caricamento delle librerie e i controlli comuni di Windows.
+
+Ripetute su un solo PC, in locale, le prove che con la 1.5.0 chiudevano il programma: server
+separato, programma che ospita il server, canale dei file nei due versi. Nessuna chiusura. Con una
+copia di `bcrypt.dll` accanto a FeliDeskServer.exe viene ora caricata quella di System32;
+FeliDesk.exe e il setup hanno la stessa opzione (letta nel file, non provata con una DLL accanto).
+
+**Non verificati:** prove casuali prolungate, attacchi da Internet, relay, due PC.
+
+---
+
+# Rapporto della versione 1.5.0
+
+Data: 29 novembre 2026, un solo computer.
 
 ## Novità
 - Tasto **Aggiorna**: le nuove versioni arrivano dalle release della repository privata, con accesso

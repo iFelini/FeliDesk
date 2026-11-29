@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.5.0 LANGUAGES C CXX RC)
+project(FeliDesk VERSION 1.6.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "FeliDesk targets Windows x64 and is built with MSVC.")
@@ -16,6 +16,8 @@ set(BUILD_SHARED_LIBS OFF)
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS)
 add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/utf-8> $<$<COMPILE_LANGUAGE:C,CXX>:/guard:cf> $<$<COMPILE_LANGUAGE:C,CXX>:/MP>)
 add_link_options(/guard:cf /DYNAMICBASE /NXCOMPAT /CETCOMPAT)
+# the libraries a program needs at start-up are taken from System32 only, never from its folder
+add_link_options(/DEPENDENTLOADFLAG:0x800)
 
 set(TP ${CMAKE_SOURCE_DIR}/third_party)
 if(NOT EXISTS ${TP}/libdatachannel/CMakeLists.txt)

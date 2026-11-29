@@ -42,6 +42,7 @@ void usage() {
 
 int wmain(int argc, wchar_t** argv) {
     using namespace fd;
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     SetConsoleOutputCP(CP_UTF8);
     logInit({}, true);
     net::ServerConfig config;

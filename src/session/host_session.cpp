@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/json.h"
 #include "core/log.h"
 #include "files/share.h"
 #include "input/keyboard.h"
@@ -93,7 +94,7 @@ void HostSession::start(const Json& offer) {
                 ex->post([weak, text = std::move(*text)] {
                     auto s = weak.lock();
                     if (!s || s->state_ == HostState::Ended) return;
-                    Json j = Json::parse(text, nullptr, false);
+                    Json j = parseJson(text);
                     if (!j.is_object()) return;
                     try {
                         s->onControl(j);

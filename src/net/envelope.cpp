@@ -1,4 +1,5 @@
 #include "net/envelope.h"
+#include "core/json.h"
 
 #include <cstdlib>
 
@@ -51,7 +52,7 @@ std::optional<OpenedEnvelope> EnvelopeVerifier::open(const Json& e, const std::s
         if (seen_.size() > 20000) return fail("flood");
         if (!seen_.emplace(nonce, ts + kEnvelopeMaxSkewSeconds + 1).second) return fail("replay");
     }
-    Json parsed = Json::parse(body, nullptr, false);
+    Json parsed = parseJson(body);
     if (!parsed.is_object()) return fail("malformed");
     return OpenedEnvelope{claimedFrom, *pub, std::move(parsed)};
 }

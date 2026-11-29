@@ -10,6 +10,7 @@
 #include <json.hpp>
 
 #include "core/executor.h"
+#include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 
@@ -168,7 +169,7 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
         c->tokens = std::min(120.0, c->tokens + (now - c->refilled) * 0.04);
         c->refilled = now;
         if (--c->tokens < 0) return refuse(c, "rate");
-        Json j = Json::parse(text, nullptr, false);
+        Json j = parseJson(text);
         if (!j.is_object() || !j.contains("t") || !j["t"].is_string()) return;
         const std::string type = j["t"];
         auto str = [&](const char* k) {

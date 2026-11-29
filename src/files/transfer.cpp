@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "files/share.h"
@@ -404,7 +405,7 @@ void TransferManager::handleMessage(const uint8_t* data, size_t size) {
         if (data[0] == kDataFrame) {
             onData(data, size);
         } else if (data[0] == kJsonFrame) {
-            Json j = Json::parse(data + 1, data + size, nullptr, false);
+            Json j = parseJson({reinterpret_cast<const char*>(data + 1), size - 1});
             if (j.is_object()) onJson(j);
         }
     } catch (const std::exception& e) {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/json.h"
 #include "core/log.h"
 #include "version.h"
 
@@ -134,7 +135,7 @@ void ViewerSession::openPeer() {
                 ex->post([current, text = std::move(*text)] {
                     auto s = current();
                     if (!s || s->state_ == ViewerState::Ended) return;
-                    Json j = Json::parse(text, nullptr, false);
+                    Json j = parseJson(text);
                     if (!j.is_object()) return;
                     try {
                         s->onControl(j);

@@ -5,6 +5,7 @@
 
 #include <json.hpp>
 
+#include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 
@@ -30,7 +31,7 @@ std::string encode(const std::string& value) {
 }
 
 Json parse(const std::string& body) {
-    Json j = Json::parse(body, nullptr, false);
+    Json j = parseJson(body);
     return j.is_object() ? j : Json::object();
 }
 

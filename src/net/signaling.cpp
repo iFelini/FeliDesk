@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "core/json.h"
 #include "core/log.h"
 
 namespace fd::net {
@@ -165,7 +166,7 @@ void SignalingClient::lost(const std::string& error) {
 }
 
 void SignalingClient::onText(const std::string& text) {
-    Json j = Json::parse(text, nullptr, false);
+    Json j = parseJson(text);
     if (!j.is_object() || !j.contains("t") || !j["t"].is_string()) return;
     const std::string type = j["t"];
     auto str = [&](const char* k) { return j.contains(k) && j[k].is_string() ? j[k].get<std::string>() : std::string(); };

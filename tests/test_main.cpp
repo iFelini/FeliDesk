@@ -44,6 +44,7 @@
 #include "ui/remote_policy.h"
 #include "ui/window.h"
 #include "update/updater.h"
+#include "core/json.h"
 
 using namespace fd;
 
@@ -2125,6 +2126,135 @@ void testUpdates() {
     }
 }
 
+// ---------------------------------------------------------------- hostile input
+
+struct PeerAccess : SessionBase {
+    static std::shared_ptr<net::Peer> of(SessionBase& session) { return (session.*(&PeerAccess::peer))(); }
+};
+
+// A registered device that writes to the rendezvous server exactly what it is told to.
+struct RawDevice {
+    std::shared_ptr<rtc::WebSocket> socket = std::make_shared<rtc::WebSocket>();
+    std::shared_ptr<crypto::Identity> identity = crypto::Identity::generate();
+    std::mutex mutex;
+    std::vector<std::string> received;
+
+    std::string waitFor_(const std::string& type) {
+        std::string found;
+        waitFor([&] {
+            std::lock_guard lock(mutex);
+            for (const auto& m : received)
+                if (const Json j = parseJson(m); j.is_object() && j.value("t", "") == type) found = m;
+            return !found.empty();
+        }, 5000);
+        return found;
+    }
+    bool join(uint16_t port, const std::string& key) {
+        socket->onMessage([this](rtc::message_variant data) {
+            if (auto text = std::get_if<std::string>(&data)) {
+                std::lock_guard lock(mutex);
+                received.push_back(*text);
+            }
+        });
+        socket->open("ws://127.0.0.1:" + std::to_string(port));
+        const std::string challenge = waitFor_("challenge");
+        if (challenge.empty()) return false;
+        const std::string nonce = parseJson(challenge).value("nonce", "");
+        const std::string pub = base64Encode(identity->publicKey());
+        const auto mac = crypto::hmacSha256(Bytes(key.begin(), key.end()), "FeliDesk-server-v1\n" + nonce + "\n" + pub);
+        socket->send(Json{{"t", "register"},
+                          {"pub", pub},
+                          {"sig", base64Encode(identity->sign("FeliDesk-register-v1\n" + nonce))},
+                          {"mac", base64Encode(mac.data(), mac.size())}}
+                         .dump());
+        return !waitFor_("registered").empty();
+    }
+    ~RawDevice() { socket->resetCallbacks(), socket->close(); }
+};
+
+std::string nestedJson(size_t depth) { return std::string(depth, '[') + std::string(depth, ']'); }
+
+void testHostileInput() {
+    // the limit itself
+    CHECK(parseJson(R"({"a":[1,{"b":2}]})").is_object());
+    CHECK(parseJson(nestedJson(kMaxJsonDepth)).is_array());
+    CHECK(parseJson(nestedJson(kMaxJsonDepth + 1)).is_discarded());
+    CHECK(parseJson(nestedJson(1000000)).is_discarded());
+    CHECK(parseJson(std::string(1000000, '{')).is_discarded());
+    // brackets inside text do not count
+    const std::string brackets(200, '[');
+    CHECK(parseJson("{\"a\":\"" + brackets + "\",\"b\":\"\\\"" + brackets + "\"}").is_object());
+    for (const char* bad : {"", "{", "]]][[[", "{}[[[[", "\"unterminated"}) CHECK(parseJson(bad).is_discarded());
+
+    // start-up libraries come from System32 only, and the side-by-side controls still load
+    {
+        const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+        const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        const auto& entry = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
+        REQUIRE(entry.VirtualAddress != 0);
+        const auto config = reinterpret_cast<const IMAGE_LOAD_CONFIG_DIRECTORY64*>(base + entry.VirtualAddress);
+        CHECK(config->DependentLoadFlags == LOAD_LIBRARY_SEARCH_SYSTEM32);
+        wchar_t path[MAX_PATH]{};
+        GetModuleFileNameW(GetModuleHandleW(L"comctl32.dll"), path, MAX_PATH);
+        CHECK(std::wstring(path).find(L"WinSxS") != std::wstring::npos);
+    }
+
+    auto pair = Pair::create(L"hostile");
+    REQUIRE(pair->online());
+
+    // the server: a device that knows the key, approved by nobody
+    {
+        RawDevice stranger;
+        REQUIRE(stranger.join(pair->port, pair->host->config().settings().serverKey));
+        const std::string deep = nestedJson(30000);
+        for (const std::string& to : {stranger.identity->id(), pair->host->myId()})
+            stranger.socket->send("{\"t\":\"relay\",\"to\":\"" + to + "\",\"env\":{\"a\":" + deep + "}}");
+        stranger.socket->send("{\"t\":\"relay\",\"to\":\"" + stranger.identity->id() + "\",\"env\":{\"still\":1}}");
+        const std::string echo = stranger.waitFor_("relay");
+        CHECK(echo.find("still") != std::string::npos);
+    }
+
+    // a session: the guest may only watch, then each side sends deeply nested messages
+    auto v = pair->connect(AuthMethod::Ask, "");
+    REQUIRE(v != nullptr);
+    REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+    REQUIRE(waitState(v, ViewerState::WaitingApproval));
+    auto early = PeerAccess::of(*v);
+    REQUIRE(early != nullptr);
+    CHECK(early->sendText(net::Chan::Control, "{\"t\":\"chat\",\"text\":" + nestedJson(60000) + "}"));
+    Permissions viewOnly{};
+    viewOnly.view = true;
+    viewOnly.control = viewOnly.audio = viewOnly.files = viewOnly.clipboard = viewOnly.shared = false;
+    pair->host->hostSession()->approve(viewOnly, false);
+    REQUIRE(waitState(v, ViewerState::Active));
+    auto host = pair->host->hostSession();
+    REQUIRE(host != nullptr);
+    Sleep(500);
+    const std::string deep = nestedJson(100000);
+    for (const auto& peer : {PeerAccess::of(*v), PeerAccess::of(*host)}) {
+        REQUIRE(peer != nullptr);
+        for (const char* start : {"J{\"op\":\"offer\",\"tid\":77,\"chat\":true,\"files\":",
+                                  "J{\"op\":\"offer\",\"tid\":78,\"files\":", "J{\"op\":\"pull\",\"paths\":"}) {
+            const std::string message = start + deep + "}";
+            CHECK(peer->sendBinary(net::Chan::File, message.data(), message.size()));
+        }
+        CHECK(peer->sendText(net::Chan::Control, "{\"t\":\"accepted\",\"list\":" + deep + ",\"perms\":" + deep + "}"));
+    }
+    Sleep(1000);
+    // both programs are still here and the session still works
+    v->sendChat("ancora qui");
+    CHECK(waitFor([&] {
+        const auto chat = host->chat();
+        return !chat.empty() && chat.back().text == "ancora qui";
+    }, 5000));
+    host->sendChat("anche io");
+    CHECK(waitFor([&] {
+        const auto chat = v->chat();
+        return !chat.empty() && chat.back().text == "anche io";
+    }, 5000));
+}
+
 void testPerformance() {
     if (!gPerfSeconds) {
         std::printf("    skipped (run with --perf SECONDS)\n");
@@ -2217,6 +2347,7 @@ int wmain(int argc, wchar_t** argv) {
         {"input-mapping", testInputMapping},
         {"keyboard", testKeyboard},
         {"updates", testUpdates},
+        {"hostile-input", testHostileInput},
         {"png", testImage},
         {"video-codec", testCodec},
         {"audio", testAudio},

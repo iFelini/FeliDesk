@@ -9,8 +9,8 @@
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     using namespace fd;
-    // Load system libraries only from System32, so that a DLL planted next to the
-    // portable executable is never picked up.
+    // Libraries loaded while running come only from System32; those bound at start-up are
+    // covered by /DEPENDENTLOADFLAG. A DLL planted next to the program is never picked up.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return 1;

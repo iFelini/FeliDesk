@@ -77,6 +77,13 @@
   rifiutato. Le versioni più vecchie o uguali non vengono proposte.
 - Chi possiede la chiave di firma può far installare qualsiasi programma a chi preme **Aggiorna**.
 
+## Dati ricevuti e librerie
+- I messaggi JSON ricevuti (server, avvio connessione, sessione, file, GitHub) sono limitati a 32
+  livelli di annidamento prima di essere letti: oltre vengono ignorati. Fino alla 1.5.0 un messaggio
+  molto annidato poteva chiudere il programma.
+- Le librerie di Windows vengono caricate solo da System32, anche quelle necessarie all'avvio: una
+  DLL messa accanto al programma o al setup viene ignorata (dalla 1.6.0).
+
 ## Limiti da conoscere
 - **Chi ha il permesso di controllo ha, di fatto, i tuoi poteri sul PC** (può avviare programmi e
   modificare file con il tuo account, compresi i file di configurazione di FeliDesk). Concedilo solo a

@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/json.h"
 
 #include <knownfolders.h>
 
@@ -78,7 +79,7 @@ void Config::load() {
     settings_.deviceName = computerName();
     auto raw = readFile(dir_ / L"settings.json");
     if (!raw) return;
-    Json root = Json::parse(raw->begin(), raw->end(), nullptr, false);
+    Json root = parseJson({reinterpret_cast<const char*>(raw->data()), raw->size()});
     if (!root.is_object()) {
         FD_WARN("settings.json is not valid; defaults are used and the old file is kept as .bad");
         CopyFileW((dir_ / L"settings.json").c_str(), (dir_ / L"settings.json.bad").c_str(), FALSE);
@@ -138,7 +139,7 @@ void Config::load() {
     // The authorisation list is sealed with DPAPI so it cannot be edited as plain text.
     std::string sealed;
     read(root, "trustedSealed", sealed);
-    Json trusted = Json::parse(openString(sealed), nullptr, false);
+    Json trusted = parseJson(openString(sealed));
     if (trusted.is_array()) {
         for (const Json& t : trusted) {
             TrustedEntry e;
