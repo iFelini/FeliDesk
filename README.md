@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/home.png" alt="FeliDesk home: your ID and temporary code, connecting to another computer, saved computers" width="860">
+  Nicholas Ardito · Maxim Cognigni
 </p>
 
 <p align="center">
-  Nicholas Ardito · Maxim Cognigni
+  <img src="docs/images/home.png" alt="FeliDesk home: your ID and temporary code, connecting to another computer, saved computers" width="860">
 </p>
 
 ## Features
