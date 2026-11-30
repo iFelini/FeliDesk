@@ -1,4 +1,13 @@
-# FeliDesk 1.12.0 – rapporto dei test
+# FeliDesk 1.12.1 – rapporto dei test
+
+Data: 30 novembre 2026. Cambia solo l'indirizzo da cui arrivano gli aggiornamenti
+(`maxim-cognigni/FeliDesk`). Eseguiti `updates` (con una richiesta vera e anonima a GitHub), `news` e
+`config`. **Non verificato:** un aggiornamento vero col tasto Aggiorna dal nuovo indirizzo, possibile
+solo dalla versione successiva.
+
+---
+
+# Rapporto della versione 1.12.0
 
 Data: 30 novembre 2026, un solo computer. **La 1.12.0 non è ancora stata provata tra due PC.**
 

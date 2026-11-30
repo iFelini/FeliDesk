@@ -6,7 +6,7 @@
 param([switch]$NoPush)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$repository = 'iFelini/FeliDesk'
+$repository = 'maxim-cognigni/FeliDesk'
 $key = Join-Path $env:APPDATA 'FeliDesk-Publisher\update-key.bin'
 $public = Join-Path $root 'resources\update-key.pub'
 $clientId = Join-Path $root 'resources\update-client-id.txt'

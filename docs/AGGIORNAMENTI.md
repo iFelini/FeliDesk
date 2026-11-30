@@ -1,7 +1,11 @@
 # FeliDesk – aggiornamenti
 
-Dalla versione 1.5.0 FeliDesk installato controlla se nella repository privata **iFelini/FeliDesk**
+Dalla versione 1.5.0 FeliDesk installato controlla se nella repository **maxim-cognigni/FeliDesk**
 c'è una versione più nuova e la installa quando premi **Aggiorna**. Niente si installa da solo.
+
+**Spostamento della repository:** fino alla 1.12.0 il programma cercava in *iFelini/FeliDesk* e non
+accetta i file del nuovo indirizzo: dice che non ci sono versioni nuove. La **1.12.1 va installata a
+mano** una volta su entrambi i PC; le successive arrivano di nuovo col tasto **Aggiorna**.
 
 ## Usarli
 
@@ -27,7 +31,7 @@ La versione portable e le copie avviate da altre cartelle non si aggiornano da s
 | Messaggio | Cosa fare |
 |---|---|
 | "Accesso scaduto" | Accedi di nuovo (succede, per esempio, dopo molti mesi senza aprire FeliDesk). |
-| "Nessuna versione visibile" | L'account deve far parte di iFelini, l'app FeliDesk deve essere installata sulla repository e deve esserci almeno una release pubblicata. |
+| "Nessuna versione visibile" | Deve esserci almeno una release pubblicata; se la repository è privata, l'account deve poterla vedere e l'app GitHub deve esservi installata. |
 | "File rifiutato: la firma non corrisponde" | Il file è stato cancellato senza installare nulla: controlla i file allegati alla release. |
 
 ## Pubblicare una versione (solo chi ha la chiave di firma)
@@ -69,6 +73,10 @@ Il comando crea la chiave solo se manca e mostra la parte pubblica.
 ## App GitHub
 
 L'accesso usa l'app GitHub **FeliDesk** dell'organizzazione iFelini: *Device Flow* attivo, webhook
-spento, un solo permesso (*Contents: sola lettura*), installata solo sulla repository FeliDesk,
-disponibile solo all'account iFelini. Non ha client secret né chiave privata, e non ne servono. Il
-suo Client ID, che non è un segreto, è in `resources\update-client-id.txt`.
+spento, un solo permesso (*Contents: sola lettura*), disponibile solo all'account iFelini. Non ha
+client secret né chiave privata, e non ne servono. Il suo Client ID, che non è un segreto, è in
+`resources\update-client-id.txt`.
+
+La repository ora è di **maxim-cognigni** ed è pubblica. Se tornasse privata, quell'app non potrebbe
+esservi installata: servirebbe un'app creata da (o resa disponibile a) quell'account, con il nuovo
+Client ID nel programma.

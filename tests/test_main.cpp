@@ -2145,9 +2145,9 @@ void testUpdates() {
     settles(State::SignedOut, "expired");
     CHECK(!fs::exists(dir / L"github.bin"));
 
-    if (gStun) {  // one real, anonymous HTTPS request (the repository is private: not found)
+    if (gStun) {  // one real, anonymous HTTPS request
         update::HttpRequest real;
-        real.url = "https://api.github.com/repos/iFelini/FeliDesk/releases/latest";
+        real.url = "https://api.github.com/repos/maxim-cognigni/FeliDesk/releases/latest";
         real.headers = {{"Accept", "application/vnd.github+json"}};
         const auto answer = update::httpsFollow(real, update::httpsExchange);
         std::printf("    real HTTPS request to GitHub: status %d\n", answer.status);

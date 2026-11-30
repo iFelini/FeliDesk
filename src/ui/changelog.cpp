@@ -6,6 +6,11 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.12.1",
+         {},
+         {{L"Gli aggiornamenti si cercano nel nuovo indirizzo del progetto.",
+           L"Updates are looked for at the project's new address."}},
+         {}},
         {"1.12.0",
          {{L"Chi guarda conferma i fotogrammi ricevuti, e il PC controllato ne tiene in viaggio solo pochi: su una "
            L"linea lenta calano qualità e fotogrammi invece di accumularsi ritardo (serve la 1.12.0 su entrambi).",
