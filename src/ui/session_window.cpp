@@ -195,7 +195,7 @@ void SessionWindow::pointers(Ui& ui, const ViewerSnapshot& s) {
         ui.setCursor(cursor.visible ? remoteCursor(cursor, paused) : nullptr);
     if (remoteW_ <= 0) return;
     int sourceW = remoteW_, sourceH = remoteH_;
-    if (s.preferences.monitor < static_cast<int>(s.monitors.size())) {
+    if (s.preferences.monitor >= 0 && s.preferences.monitor < static_cast<int>(s.monitors.size())) {
         sourceW = s.monitors[s.preferences.monitor].width;
         sourceH = s.monitors[s.preferences.monitor].height;
     }

@@ -9,7 +9,12 @@ const std::vector<ReleaseNotes>& changelog() {
         {"1.12.1",
          {},
          {{L"Gli aggiornamenti si cercano nel nuovo indirizzo del progetto.",
-           L"Updates are looked for at the project's new address."}},
+           L"Updates are looked for at the project's new address."},
+          {L"Il server di collegamento non si blocca più con connessioni che restano mute.",
+           L"The connection server can no longer be blocked by connections that stay silent."},
+          {L"Un PC controllato manomesso non può più far chiudere il programma di chi si collega né riempirne la "
+           L"memoria.",
+           L"A tampered controlled computer can no longer make the viewer's program close or fill its memory."}},
          {}},
         {"1.12.0",
          {{L"Chi guarda conferma i fotogrammi ricevuti, e il PC controllato ne tiene in viaggio solo pochi: su una "

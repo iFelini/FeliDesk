@@ -2203,6 +2203,62 @@ struct RawDevice {
 
 std::string nestedJson(size_t depth) { return std::string(depth, '[') + std::string(depth, ']'); }
 
+// Connections to a server on this computer that never say anything, from one of the
+// addresses of the loopback network.
+struct SilentConnections {
+    std::vector<SOCKET> sockets;
+    void open(uint16_t port, const std::string& from, int count) {
+        for (int i = 0; i < count; ++i) {
+            const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            sockaddr_in local{}, to{};
+            local.sin_family = to.sin_family = AF_INET;
+            inet_pton(AF_INET, from.c_str(), &local.sin_addr);
+            inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
+            to.sin_port = htons(port);
+            if (bind(s, reinterpret_cast<sockaddr*>(&local), sizeof local) == 0 &&
+                connect(s, reinterpret_cast<sockaddr*>(&to), sizeof to) == 0) {
+                u_long nonBlocking = 1;
+                ioctlsocket(s, FIONBIO, &nonBlocking);
+                sockets.push_back(s);
+            } else {
+                closesocket(s);
+            }
+        }
+    }
+    size_t stillOpen() const {
+        size_t n = 0;
+        for (const SOCKET s : sockets) {
+            char c;
+            const int got = recv(s, &c, 1, 0);
+            n += got > 0 || (got < 0 && WSAGetLastError() == WSAEWOULDBLOCK);
+        }
+        return n;
+    }
+    ~SilentConnections() {
+        for (const SOCKET s : sockets) closesocket(s);
+    }
+};
+
+// A controlled computer announcing huge pictures and never completing them takes up only so
+// much memory.
+void checkWaitingVideo() {
+    video::VideoReceiver receiver([] {}, [] {});
+    std::vector<uint8_t> packet(sizeof(VideoChunkHeader) + kVideoChunkPayload, 0);
+    size_t most = 0;
+    for (uint32_t id = 1; id <= 24; ++id) {
+        VideoChunkHeader h{};
+        h.magic = 'V';
+        h.frameId = id;
+        h.frameBytes = static_cast<uint32_t>(kMaxFrameBytes);
+        h.chunks = static_cast<uint16_t>((kMaxFrameBytes + kVideoChunkPayload - 1) / kVideoChunkPayload);
+        h.width = 1920;
+        h.height = 1080;
+        memcpy(packet.data(), &h, sizeof h);
+        receiver.push(packet.data(), packet.size());
+        most = std::max(most, receiver.waitingBytes());
+    }
+    CHECK(most >= kMaxFrameBytes && most <= 64 * 1024 * 1024);
+}
 void testHostileInput() {
     // the limit itself
     CHECK(parseJson(R"({"a":[1,{"b":2}]})").is_object());
@@ -2229,9 +2285,28 @@ void testHostileInput() {
         CHECK(std::wstring(path).find(L"WinSxS") != std::wstring::npos);
     }
 
+    checkWaitingVideo();
+
     auto pair = Pair::create(L"hostile");
     REQUIRE(pair->online());
 
+    // silent connections, without the key: one address gets only a few places, and however
+    // many addresses open them, a device still gets in
+    {
+        const std::string key = pair->host->config().settings().serverKey;
+        SilentConnections one;
+        one.open(pair->port, "127.0.0.2", 260);
+        Sleep(800);
+        CHECK(one.sockets.size() == 260 && one.stillOpen() <= 16);
+        RawDevice first;
+        CHECK(first.join(pair->port, key));
+        SilentConnections many;
+        for (int i = 3; i < 23; ++i) many.open(pair->port, "127.0.0." + std::to_string(i), 16);
+        Sleep(800);
+        CHECK(many.sockets.size() == 320 && many.stillOpen() <= 128);
+        RawDevice second;
+        CHECK(second.join(pair->port, key));
+    }
     // the server: a device that knows the key, approved by nobody
     {
         RawDevice stranger;
@@ -2271,6 +2346,17 @@ void testHostileInput() {
         CHECK(peer->sendText(net::Chan::Control, "{\"t\":\"accepted\",\"list\":" + deep + ",\"perms\":" + deep + "}"));
     }
     Sleep(1000);
+    // a monitor number outside the list the other computer sends is brought inside it
+    for (const char* current : {"-1", "7", "4294967295", "-2147483648"}) {
+        const std::string message = std::string("{\"t\":\"monitors\",\"list\":[{\"name\":\"a\",\"w\":640,\"h\":360},") +
+                                    "{\"name\":\"b\",\"w\":640,\"h\":360}],\"current\":" + current + "}";
+        const uint64_t before = steadyMs();
+        CHECK(PeerAccess::of(*host)->sendText(net::Chan::Control, message));
+        CHECK(waitFor([&] { return v->snapshot().monitors.size() == 2; }, 3000) && steadyMs() - before < 4000);
+        Sleep(150);
+        const int chosen = v->snapshot().preferences.monitor;
+        CHECK(chosen >= 0 && chosen < 2);
+    }
     // both programs are still here and the session still works
     v->sendChat("ancora qui");
     CHECK(waitFor([&] {

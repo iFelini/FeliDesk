@@ -21,6 +21,7 @@ using Json = nlohmann::json;
 namespace {
 constexpr size_t kMaxClients = 256;
 constexpr int kMaxPerAddress = 16;
+constexpr size_t kMaxUnregistered = 128;  // beyond this the oldest of them makes room
 constexpr int kMaxAuthFailuresPerMinute = 10;
 constexpr unsigned long kCredentialLifetimeMs = 24ul * 3600 * 1000;
 
@@ -97,13 +98,8 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
     void accept(std::shared_ptr<rtc::WebSocket> socket) {
         auto client = std::make_shared<Client>();
         client->socket = socket;
-        executor.post([this, client] {
-            if (clients.size() >= kMaxClients) {
-                client->socket->close();
-                return;
-            }
-            clients[client->socket.get()] = client;
-        });
+        client->address = hostOnly(socket->remoteAddress().value_or("?"));
+        executor.post([this, client] { admit(client); });
         std::weak_ptr<Impl> weak = weak_from_this();
         std::weak_ptr<Client> wc = client;
         socket->onOpen([weak, wc] {
@@ -142,12 +138,35 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
         c->socket->close();
     }
 
-    void opened(const std::shared_ptr<Client>& c) {
-        c->address = hostOnly(c->socket->remoteAddress().value_or("?"));
+    // Whether a connection still has its place.
+    bool admitted(const std::shared_ptr<Client>& c) const {
+        const auto it = clients.find(c->socket.get());
+        return it != clients.end() && it->second == c;
+    }
+
+    // Limits that hold before anything is said: connections that stay silent must not keep
+    // devices out, whether or not whoever opens them knows the key.
+    void admit(const std::shared_ptr<Client>& c) {
         int same = 0;
-        for (auto& [_, other] : clients)
-            if (other->address == c->address) ++same;
-        if (same > kMaxPerAddress) return refuse(c, "limit");
+        size_t unregistered = 0;
+        auto oldest = clients.end();
+        for (auto it = clients.begin(); it != clients.end(); ++it) {
+            if (it->second->address == c->address) ++same;
+            if (!it->second->id.empty()) continue;
+            ++unregistered;
+            if (oldest == clients.end() || it->second->connected < oldest->second->connected) oldest = it;
+        }
+        if (same >= kMaxPerAddress) return c->socket->close();
+        if (unregistered >= kMaxUnregistered || clients.size() >= kMaxClients) {
+            if (oldest == clients.end()) return c->socket->close();  // all places hold devices
+            oldest->second->socket->close();
+            clients.erase(oldest);
+        }
+        clients[c->socket.get()] = c;
+    }
+
+    void opened(const std::shared_ptr<Client>& c) {
+        if (!admitted(c)) return;
         auto f = authFailures.find(c->address);
         if (f != authFailures.end() && f->second.first >= kMaxAuthFailuresPerMinute &&
             steadyMs() - f->second.second < 60000)
@@ -165,6 +184,7 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
     }
 
     void message(const std::shared_ptr<Client>& c, const std::string& text) {
+        if (!admitted(c)) return;
         const uint64_t now = steadyMs();
         c->tokens = std::min(120.0, c->tokens + (now - c->refilled) * 0.04);
         c->refilled = now;

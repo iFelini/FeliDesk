@@ -327,7 +327,9 @@ void ViewerSession::onControl(const Json& m) {
                 if (monitors_.size() >= 32) break;
                 monitors_.push_back({e.value("name", ""), e.value("w", 0), e.value("h", 0), e.value("primary", false)});
             }
-            preferences_.monitor = m.value("current", 0);
+            // a number outside the list would be read past its end by whoever draws
+            const int last = std::max(static_cast<int>(monitors_.size()) - 1, 0);
+            preferences_.monitor = std::clamp(m.value("current", 0), 0, last);
         }
         services_.changed();
     } else if (type == "perms") {

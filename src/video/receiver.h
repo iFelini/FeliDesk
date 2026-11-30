@@ -42,6 +42,7 @@ public:
     // Locks the newest picture while `use` runs. Returns false if there is none yet.
     bool withFrame(const std::function<void(ID3D11Texture2D*, int width, int height)>& use);
     ReceiverStats stats();
+    size_t waitingBytes();  // held for frames not shown yet
 
 private:
     struct Frame {

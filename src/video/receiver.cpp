@@ -12,6 +12,8 @@ namespace {
 constexpr uint64_t kGapTimeoutMs = 250;
 constexpr uint64_t kKeyRequestIntervalMs = 500;
 constexpr size_t kMaxPendingFrames = 240;
+// Far more than a line can have on its way, far less than 240 frames of the largest size.
+constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
 }  // namespace
 
 VideoReceiver::VideoReceiver(std::function<void()> requestKeyFrame, std::function<void()> reportLoss,
@@ -81,6 +83,16 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         std::lock_guard lock(mutex_);
         bytes_ += size;
         if (delivered_ && static_cast<int32_t>(h.frameId - lastDelivered_) <= 0) return;  // too late
+        if (!frames_.contains(h.frameId)) {
+            size_t waiting = h.frameBytes;
+            for (const auto& [_, other] : frames_) waiting += other.data.size();
+            // frames that never complete: let them all go and start again from a key frame
+            if (frames_.size() >= kMaxPendingFrames || waiting > kMaxPendingBytes) {
+                frames_.clear();
+                needKey_ = true;
+                ++lost_;
+            }
+        }
         Frame& f = frames_[h.frameId];
         if (f.have.empty()) {
             f.header = h;
@@ -93,11 +105,6 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         if (++f.received == h.chunks) {
             f.completedMs = steadyMs();
             whole = true;
-        }
-        if (frames_.size() > kMaxPendingFrames) {
-            frames_.clear();
-            needKey_ = true;
-            ++lost_;
         }
     }
     cv_.notify_all();
@@ -181,6 +188,13 @@ bool VideoReceiver::withFrame(const std::function<void(ID3D11Texture2D*, int, in
     if (front_ < 0 || !textures_[front_]) return false;
     use(textures_[front_].Get(), frontW_, frontH_);
     return true;
+}
+
+size_t VideoReceiver::waitingBytes() {
+    std::lock_guard lock(mutex_);
+    size_t waiting = 0;
+    for (const auto& [_, f] : frames_) waiting += f.data.size();
+    return waiting;
 }
 
 ReceiverStats VideoReceiver::stats() {

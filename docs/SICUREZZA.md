@@ -98,6 +98,13 @@
   molto annidato poteva chiudere il programma.
 - Le librerie di Windows vengono caricate solo da System32, anche quelle necessarie all'avvio: una
   DLL messa accanto al programma o al setup viene ignorata (dalla 1.6.0).
+- Dalla 1.12.1 ciò che arriva dal PC controllato è limitato anche così: il numero del monitor resta
+  nell'elenco ricevuto e i pezzi di video non ancora completi occupano al massimo 64 MB.
+
+## Server di collegamento
+- Dalla 1.12.1 i limiti valgono da quando la connessione viene accettata: 16 per indirizzo, 128 non
+  ancora registrate in tutto (la più vecchia lascia il posto) e 256 complessive. Chi dispone di molti
+  indirizzi e riapre connessioni di continuo può ancora disturbare i nuovi collegamenti.
 
 ## Limiti da conoscere
 - **Chi ha il permesso di controllo ha, di fatto, i tuoi poteri sul PC** (può avviare programmi e
