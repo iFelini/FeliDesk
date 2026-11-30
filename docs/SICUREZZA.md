@@ -78,10 +78,11 @@
 - I contenuti degli appunti che i gestori di password marcano come privati non vengono inviati.
 
 ## Aggiornamenti
-- Solo la copia installata li usa, e solo dopo l'accesso con GitHub fatto dal proprietario; chi
-  controlla il PC da remoto non può usare i comandi di aggiornamento.
-- L'accesso usa un'app GitHub con il solo permesso di lettura della repository. Il token è conservato
-  cifrato con l'account Windows (DPAPI) e non viene inviato a server diversi da GitHub.
+- Solo la copia installata li usa; chi controlla il PC da remoto non può usare i comandi di
+  aggiornamento.
+- Le versioni vengono lette dalla repository pubblica senza accedere ad alcun account: dalla 1.12.1
+  FeliDesk non conserva più accessi a GitHub e cancella quello salvato dalle versioni precedenti.
+  GitHub vede l'indirizzo IP di chi controlla gli aggiornamenti.
 - Il setup viene avviato solo se ha una firma ECDSA P-256 valida, fatta dalla chiave di chi pubblica,
   su versione e contenuto: un file alterato, firmato con un'altra chiave o di un'altra versione viene
   rifiutato. Le versioni più vecchie o uguali non vengono proposte.

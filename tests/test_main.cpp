@@ -1978,30 +1978,15 @@ struct FakeGitHub {
     std::mutex mutex;
     std::string version = "9.0.0", content = "pretend setup 9.0.0", signature;
     std::string assetPrefix = "https://api.github.com/repos/owner/app/releases/assets/";
-    int pending = 2;           // polls answered "authorization_pending"
-    std::string valid = "t1";  // access token accepted by the API
-    bool refreshWorks = true;
+    int status = 200;  // of the request for the latest release
+    int signedIn = 0;  // requests that carried an authorisation: none should
     std::vector<std::string> seen;
-
     update::HttpResponse operator()(const update::HttpRequest& r) {
         std::lock_guard lock(mutex);
         seen.push_back(r.url);
-        std::string auth;
-        for (const auto& [name, value] : r.headers)
-            if (name == "Authorization") auth = value;
-        if (r.url == "https://github.com/login/device/code")
-            return {200, R"({"device_code":"dc","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","interval":1,"expires_in":600})", ""};
-        if (r.url == "https://github.com/login/oauth/access_token") {
-            if (r.body.find("grant_type=refresh_token") != std::string::npos) {
-                if (!refreshWorks) return {200, R"({"error":"bad_refresh_token"})", ""};
-                valid = "t2";
-                return {200, R"({"access_token":"t2","refresh_token":"r2","expires_in":28800})", ""};
-            }
-            if (pending-- > 0) return {200, R"({"error":"authorization_pending"})", ""};
-            return {200, R"({"access_token":"t1","refresh_token":"r1","expires_in":28800})", ""};
-        }
-        if (auth != "Bearer " + valid) return {401, "{}", ""};
+        for (const auto& header : r.headers) signedIn += header.first == "Authorization";
         if (r.url == "https://api.github.com/repos/owner/app/releases/latest") {
+            if (status != 200) return {status, "{}", ""};
             const std::string name = "FeliDesk-Setup-" + version + ".exe";
             const Json release = {{"tag_name", "v" + version},
                                   {"assets", Json::array({{{"name", name}, {"url", assetPrefix + "1"}},
@@ -2061,7 +2046,6 @@ void testUpdates() {
         o.dataDirectory = dir;
         o.currentVersion = "1.5.0";
         o.repository = "owner/app";
-        o.clientId = "Iv-test";
         o.publicKey = key->publicKey();
         o.transport = [github](const update::HttpRequest& r) { return (*github)(r); };
         o.launch = [&](const fs::path& setup) {
@@ -2076,31 +2060,40 @@ void testUpdates() {
     auto in = [](update::Updater& u, State s) { return waitFor([&] { return u.snapshot().state == s; }, 5000); };
     {
         update::Options off = options();
-        off.clientId.clear();
+        off.publicKey.clear();
         CHECK(update::Updater(off, {}).snapshot().state == State::Unavailable);
         off = options();
         off.enabled = false;
         CHECK(update::Updater(off, {}).snapshot().state == State::Unavailable);
+        off = options();
+        off.repository.clear();
+        CHECK(update::Updater(off, {}).snapshot().state == State::Unavailable);
     }
+    // the sign-in kept by earlier versions goes away
+    CHECK(writeFileAtomic(dir / L"github.bin", "old", 3));
     {
         update::Updater u(options(), {});
-        CHECK(u.snapshot().state == State::SignedOut);
-        std::string code;
-        u.signIn();
-        CHECK(waitFor([&] {
-            const auto s = u.snapshot();
-            if (s.state == State::SigningIn) code = s.userCode;
-            return s.state == State::Available;
-        }, 8000));
-        CHECK(code == "ABCD-1234" && u.snapshot().latest == "9.0.0");
+        CHECK(!fs::exists(dir / L"github.bin"));
+        CHECK(u.snapshot().state == State::UpToDate);
+        u.check();
+        CHECK(in(u, State::Available) && u.snapshot().latest == "9.0.0");
         CHECK(launched == 0);  // nothing is installed on its own
+        // a later look that fails leaves what was found
+        {
+            std::lock_guard l(github->mutex);
+            github->status = 500;
+        }
+        u.check();
+        CHECK(waitFor([&] { return u.snapshot().error == "network"; }, 5000));
+        CHECK(u.snapshot().state == State::Available);
+        {
+            std::lock_guard l(github->mutex);
+            github->status = 200;
+        }
         u.install();
         CHECK(in(u, State::Installing));
         CHECK(launched == 1 && installed == github->content);
-    }
-    const auto stored = readFile(dir / L"github.bin");
-    CHECK(stored && std::string(stored->begin(), stored->end()).find("t1") == std::string::npos);
-    auto refusedInstall = [&](const char* what) {
+    }    auto refusedInstall = [&](const char* what) {
         update::Updater u(options(), {});
         u.check();
         CHECK(in(u, State::Available));
@@ -2138,13 +2131,15 @@ void testUpdates() {
     github->assetPrefix = "https://evil.example/assets/";  // files outside the repository
     settles(State::UpToDate, "");
     github->assetPrefix = prefix;
-    github->valid = "expired";  // 401, then the refresh token renews the access
-    settles(State::Available, "");
-    github->valid = "expired again";
-    github->refreshWorks = false;
-    settles(State::SignedOut, "expired");
-    CHECK(!fs::exists(dir / L"github.bin"));
-
+    github->status = 404;  // nothing published, or no longer public
+    settles(State::UpToDate, "access");
+    for (const int tooMany : {403, 429}) {
+        github->status = tooMany;
+        settles(State::UpToDate, "limit");
+    }
+    github->status = 502;
+    settles(State::UpToDate, "network");
+    CHECK(github->signedIn == 0);
     if (gStun) {  // one real, anonymous HTTPS request
         update::HttpRequest real;
         real.url = "https://api.github.com/repos/maxim-cognigni/FeliDesk/releases/latest";

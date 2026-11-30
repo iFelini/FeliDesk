@@ -15,7 +15,9 @@ const std::vector<ReleaseNotes>& changelog() {
           {L"Un PC controllato manomesso non può più far chiudere il programma di chi si collega né riempirne la "
            L"memoria.",
            L"A tampered controlled computer can no longer make the viewer's program close or fill its memory."}},
-         {}},
+         {{L"L'accesso con GitHub: il progetto è pubblico e gli aggiornamenti non lo richiedono. L'accesso salvato "
+           L"viene cancellato.",
+           L"The GitHub sign-in: the project is public and updates do not need it. The saved sign-in is deleted."}}},
         {"1.12.0",
          {{L"Chi guarda conferma i fotogrammi ricevuti, e il PC controllato ne tiene in viaggio solo pochi: su una "
            L"linea lenta calano qualità e fotogrammi invece di accumularsi ritardo (serve la 1.12.0 su entrambi).",

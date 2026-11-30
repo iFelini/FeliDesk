@@ -1,8 +1,6 @@
 #pragma once
 
-// Where updates come from. The client ID of the GitHub App and the publisher's public key
-// are not secrets; they are read from resources/update-client-id.txt and
-// resources/update-key.pub. Without both, updates are switched off.
+// Where updates come from. The publisher's public key is not a secret; it is read from
+// resources/update-key.pub. Without it, updates are switched off.
 #define FD_UPDATE_REPOSITORY "maxim-cognigni/FeliDesk"
-#define FD_UPDATE_CLIENT_ID "@FD_UPDATE_CLIENT_ID@"
 #define FD_UPDATE_PUBLIC_KEY "@FD_UPDATE_PUBLIC_KEY@"

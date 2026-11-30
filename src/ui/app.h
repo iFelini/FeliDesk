@@ -30,7 +30,6 @@ public:
 
     Engine& engine() { return *engine_; }
     update::Updater& updater() { return *updater_; }
-    static void openGitHub(const std::string& url);  // https://github.com addresses only
     const AppOptions& options() const { return options_; }
     void showMain();
     // Starts (or focuses) a session window. Returns an error code on failure.

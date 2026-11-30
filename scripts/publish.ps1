@@ -9,9 +9,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $repository = 'maxim-cognigni/FeliDesk'
 $key = Join-Path $env:APPDATA 'FeliDesk-Publisher\update-key.bin'
 $public = Join-Path $root 'resources\update-key.pub'
-$clientId = Join-Path $root 'resources\update-client-id.txt'
 
-if (-not (Test-Path $clientId)) { throw "Manca $clientId (il Client ID dell'app GitHub)." }
 if (-not (Test-Path $key) -or -not (Test-Path $public)) {
     throw 'Manca la chiave di firma. Creala una sola volta con felidesk_sign key (vedi docs\AGGIORNAMENTI.md).'
 }

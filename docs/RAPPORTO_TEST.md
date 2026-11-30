@@ -3,19 +3,19 @@
 Data: 30 novembre 2026, un solo computer.
 
 ## Novità
-- Aggiornamenti dal nuovo indirizzo `maxim-cognigni/FeliDesk`.
+- Aggiornamenti dal nuovo indirizzo `maxim-cognigni/FeliDesk`, senza accesso con GitHub; l'accesso
+  salvato dalle versioni precedenti viene cancellato.
 - Corretti tre difetti trovati da un'analisi di sicurezza: numero di monitor fuori elenco, memoria
   occupata da video mai completato, server bloccato da connessioni mute.
 
-## Esito: 41 voci, 1148 controlli, 0 errori, viste comprese
+## Esito: 41 voci, 1156 controlli, 0 errori, viste comprese
 `hostile-input` ora comprende i tre casi: **senza le correzioni falliscono 8 controlli**, con le
-correzioni passano tutti. `updates` comprende una richiesta vera e anonima a GitHub. Eseguiti con
-`--quiet`, con un gioco aperto sullo schermo. Saltati quelli che muovono il mouse o cambiano il
-puntatore, il suono, le linee simulate, le prestazioni e il controllo sul ritorno del controllo dopo
-la pausa (mouse in uso).
-
+correzioni passano tutti. `updates` controlla che nessuna richiesta porti un accesso, i limiti di
+GitHub, i setup alterati o firmati diversamente, e comprende una richiesta vera e anonima. Eseguiti
+con `--quiet`, con un gioco aperto sullo schermo. Saltati quelli che muovono il mouse o cambiano il
+puntatore, il suono, le linee simulate e le prestazioni.
 **Non verificati:** un aggiornamento vero col tasto Aggiorna dal nuovo indirizzo (possibile solo dalla
-versione successiva), l'accesso GitHub nel programma con la repository trasferita, il server
+versione successiva), il server
 corretto raggiunto da Internet, la 1.12.1 tra due PC.
 
 ---

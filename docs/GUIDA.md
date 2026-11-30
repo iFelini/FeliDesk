@@ -24,8 +24,8 @@ Se Windows chiede di consentire FeliDesk nel **firewall**, consenti le reti priv
 pubbliche solo se ospiti il server e vuoi collegamenti da Internet).
 
 Conviene che entrambi installiate la stessa versione. La versione installata può aggiornarsi con il
-tasto **Aggiorna**, dopo aver fatto l'accesso con GitHub in *Impostazioni › Informazioni* (vedi
-[AGGIORNAMENTI.md](AGGIORNAMENTI.md)). Si può anche avviare a mano il nuovo setup. In entrambi i casi
+tasto **Aggiorna**, senza alcun account (vedi [AGGIORNAMENTI.md](AGGIORNAMENTI.md)). Si può anche
+avviare a mano il nuovo setup. In entrambi i casi
 identità, ID, impostazioni e server restano.
 
 ## 2. Primo collegamento: il server di rendezvous

@@ -131,7 +131,6 @@ int App::run(const AppOptions& options) {
         u.dataDirectory = options_.dataDirectory;
         u.currentVersion = FD_VERSION_STRING;
         u.repository = FD_UPDATE_REPOSITORY;
-        u.clientId = FD_UPDATE_CLIENT_ID;
         if (auto key = base64Decode(FD_UPDATE_PUBLIC_KEY)) u.publicKey = *key;
         u.enabled = installedCopy();
         // the setup closes this program, replaces it and starts it again
@@ -276,11 +275,6 @@ void App::updateChanged() {
         notify(L"FeliDesk", tr(L"È disponibile la versione ", L"Version available: ") + widen(s.latest));
     }
     if (main_) main_->invalidate();
-}
-
-void App::openGitHub(const std::string& url) {
-    if (url.rfind("https://github.com/", 0) == 0)
-        ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void App::post(std::function<void()> action) {

@@ -351,15 +351,13 @@ void MainWindow::setupBanner(Ui& ui, const Rect& r) {
 namespace {
 std::wstring updateErrorText(const std::string& e) {
     if (e == "network") return tr(L"GitHub non raggiungibile. Riprova più tardi.", L"GitHub cannot be reached.");
-    if (e == "access")
-        return tr(L"Nessuna versione visibile: controlla di avere accesso alla repository e che l'app GitHub vi "
-                  L"sia installata.",
-                  L"No release visible: check your access to the repository and that the GitHub App is installed.");
+    if (e == "access") return tr(L"Nessuna versione pubblicata da vedere.", L"No published release to be seen.");
+    if (e == "limit")
+        return tr(L"Troppe richieste a GitHub da questa rete. Riprova tra un'ora.",
+                  L"Too many requests to GitHub from this network. Try again in an hour.");
     if (e == "signature")
         return tr(L"File rifiutato: la firma non corrisponde. Non è stato installato nulla.",
                   L"File refused: the signature does not match. Nothing was installed.");
-    if (e == "expired") return tr(L"Accesso scaduto: accedi di nuovo.", L"Sign-in expired: sign in again.");
-    if (e == "login") return tr(L"Accesso a GitHub non riuscito.", L"Could not sign in to GitHub.");
     if (e == "write") return tr(L"Impossibile salvare il file scaricato.", L"Cannot save the download.");
     if (e == "launch") return tr(L"Impossibile avviare l'installazione.", L"Cannot start the setup.");
     return {};
@@ -520,14 +518,6 @@ void MainWindow::updates(Ui& ui, Rect& area) {
                               L"Automatic updates are part of the installed edition.")
                          : tr(L"Aggiornamenti non disponibili in questa copia.", L"Updates are off in this copy.");
             break;
-        case State::SignedOut:
-            status = tr(L"Accedi con GitHub per ricevere le nuove versioni dalla vostra repository.",
-                        L"Sign in with GitHub to receive new versions from your repository.");
-            break;
-        case State::SigningIn:
-            status = tr(L"Apri GitHub, inserisci questo codice e conferma:",
-                        L"Open GitHub, type this code and confirm:");
-            break;
         case State::Checking: status = tr(L"Controllo in corso…", L"Checking…"); break;
         case State::UpToDate: status = tr(L"Nessuna versione più nuova.", L"No newer version."); break;
         case State::Available:
@@ -549,40 +539,16 @@ void MainWindow::updates(Ui& ui, Rect& area) {
     }
     if (const std::wstring problem = updateErrorText(s.error); !problem.empty())
         note(ui, area, problem, Color(0xFF9A9E));
-    if (s.state == State::SigningIn)
-        ui.c.text(widen(s.userCode), area.takeTop(40, 10),
-                  {28, Weight::SemiBold, kText, Align::Start, Align::Center, false, 2.0f});
     if (s.state == State::Unavailable) return;
     Rect row = area.takeTop(40, 8);
     auto action = [&](const char* id, const std::wstring& text, ButtonKind kind) {
         return ui.button(id, row.takeLeft(ui.buttonWidth(text, false, 40), 10), text, kind);
     };
-    if (s.state == State::SignedOut) {
-        if (action("update.signin", tr(L"Accedi con GitHub", L"Sign in with GitHub"), ButtonKind::Primary))
-            updater.signIn();
-        return;
-    }
-    if (s.state == State::SigningIn) {
-        if (action("update.open", tr(L"Apri GitHub", L"Open GitHub"), ButtonKind::Primary)) {
-            App::copyText(widen(s.userCode));
-            const std::string uri = s.verificationUri;
-            ui.defer([uri] { App::openGitHub(uri); });
-        }
-        if (action("update.copy", tr(L"Copia codice", L"Copy code"), ButtonKind::Ghost)) {
-            App::copyText(widen(s.userCode));
-            toast(tr(L"Codice copiato", L"Code copied"));
-        }
-        if (action("update.cancel", tr(L"Annulla", L"Cancel"), ButtonKind::Ghost)) updater.cancelSignIn();
-        return;
-    }
     if (s.state == State::Available && action("update.install", tr(L"Aggiorna", L"Update"), ButtonKind::Primary))
         ui.defer([this] { requestUpdate(); });
     if ((s.state == State::Available || s.state == State::UpToDate) &&
         action("update.check", tr(L"Controlla ora", L"Check now"), ButtonKind::Ghost))
         updater.check();
-    if ((s.state == State::Available || s.state == State::UpToDate) &&
-        action("update.signout", tr(L"Esci da GitHub", L"Sign out of GitHub"), ButtonKind::Ghost))
-        updater.signOut();
 }
 
 void MainWindow::useInvite(const std::wstring& text) {

@@ -64,7 +64,7 @@ endfunction()
 configure_file(${CMAKE_SOURCE_DIR}/cmake/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
 
 # update settings: each file holds one public value
-foreach(pair "FD_UPDATE_CLIENT_ID;update-client-id.txt" "FD_UPDATE_PUBLIC_KEY;update-key.pub")
+foreach(pair "FD_UPDATE_PUBLIC_KEY;update-key.pub")
   list(GET pair 0 name)
   list(GET pair 1 file)
   set(${name} "")
