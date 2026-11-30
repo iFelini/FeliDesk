@@ -14,9 +14,10 @@ correzioni passano tutti. `updates` controlla che nessuna richiesta porti un acc
 GitHub, i setup alterati o firmati diversamente, e comprende una richiesta vera e anonima. Eseguiti
 con `--quiet`, con un gioco aperto sullo schermo. Saltati quelli che muovono il mouse o cambiano il
 puntatore, il suono, le linee simulate e le prestazioni.
+
 **Non verificati:** un aggiornamento vero col tasto Aggiorna dal nuovo indirizzo (possibile solo dalla
-versione successiva), il server
-corretto raggiunto da Internet, la 1.12.1 tra due PC.
+versione successiva), il server corretto
+raggiunto da Internet, la 1.12.1 tra due PC.
 
 ---
 
