@@ -8,3 +8,5 @@
 *.pdb
 *.user
 .vs/
+# design reference pictures, kept on this computer only
+/references/
