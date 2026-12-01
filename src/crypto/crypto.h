@@ -40,6 +40,8 @@ inline Hash hmacSha256(const Bytes& key, std::string_view data) {
 }
 Bytes pbkdf2Sha256(std::string_view password, const Bytes& salt, unsigned iterations, size_t length);
 bool constantTimeEqual(const void* a, const void* b, size_t size);
+// The same for two texts: how long the comparison takes says nothing about where they differ.
+bool sameSecret(std::string_view a, std::string_view b);
 
 std::optional<Bytes> dpapiProtect(const Bytes& plain);
 std::optional<Bytes> dpapiUnprotect(const Bytes& blob);

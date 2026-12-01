@@ -65,6 +65,9 @@ public:
     void expireResumeLater(const Bytes& publicKey) override;
     void sessionEnded(const std::shared_ptr<SessionBase>& session) override;
     void retire(std::shared_ptr<void> object) override;
+    void lockComputer() override { locker_(); }
+    // Replaces what locking this computer does: the tests never lock it. Before start().
+    void setLocker(std::function<void()> locker) { locker_ = std::move(locker); }
 
 private:
     void configureNetwork();
@@ -95,6 +98,7 @@ private:
     int authFailures_ = 0, codeFailures_ = 0, authPending_ = 0;
     uint64_t lockedUntil_ = 0, lastFailure_ = 0, resumeSerial_ = 0;
     bool stopped_ = false;
+    std::function<void()> locker_ = [] { LockWorkStation(); };
 
     Executor executor_;  // destroyed first: its tasks use the members above
 };

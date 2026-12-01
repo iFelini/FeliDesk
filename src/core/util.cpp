@@ -153,6 +153,34 @@ std::string hrText(HRESULT hr) {
     return out;
 }
 
+namespace {
+// Characters that are not seen but change what is read: line breaks and other controls, and
+// those that turn the writing direction around ("photo<mark>gnp.exe" reads "photoexe.png").
+bool isDeceptive(wchar_t c) {
+    return c < 32 || (c >= 0x7F && c <= 0x9F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
+}
+// Marks with no shape of their own: harmless in a file name, of no use in a person's name.
+bool isInvisible(wchar_t c) {
+    return c == 0x061C || c == 0x200B || c == 0x200E || c == 0x200F || c == 0x2060 || c == 0xFEFF;
+}
+}  // namespace
+
+std::string cleanName(std::string_view text, size_t maxChars) {
+    std::wstring out;
+    for (wchar_t c : widen(text.substr(0, maxChars * 4))) {
+        if (c == L'\t' || c == L'\n' || c == L'\r')
+            out += L' ';
+        else if (!isDeceptive(c) && !isInvisible(c))
+            out += c;
+        if (out.size() >= maxChars) break;
+    }
+    // never half of a surrogate pair at the end
+    if (!out.empty() && out.back() >= 0xD800 && out.back() <= 0xDBFF) out.pop_back();
+    while (!out.empty() && out.back() == L' ') out.pop_back();
+    out.erase(0, out.find_first_not_of(L' ') == std::wstring::npos ? out.size() : out.find_first_not_of(L' '));
+    return narrow(out);
+}
+
 static bool isReservedName(std::wstring name) {
     if (auto dot = name.find(L'.'); dot != std::wstring::npos) name.resize(dot);
     while (!name.empty() && name.back() == L' ') name.pop_back();
@@ -178,7 +206,7 @@ std::optional<fs::path> safeJoin(const fs::path& base, std::string_view relative
         if (part.empty() || part == L"." || part == L"..") return std::nullopt;
         if (part.size() > 255 || part.back() == L'.' || part.back() == L' ') return std::nullopt;
         for (wchar_t c : part)
-            if (c < 32 || wcschr(L"<>:\"|?*", c)) return std::nullopt;
+            if (isDeceptive(c) || wcschr(L"<>:\"|?*", c)) return std::nullopt;
         if (isReservedName(part)) return std::nullopt;
         out /= part;
         if (++parts > 64) return std::nullopt;

@@ -49,6 +49,7 @@ public:
     virtual void revokeResume(const Bytes& publicKey) = 0;
     virtual void expireResumeLater(const Bytes& publicKey) = 0;
     virtual void sessionEnded(const std::shared_ptr<SessionBase>& session) = 0;
+    virtual void lockComputer() = 0;
     // keeps an object alive until callbacks already running on other threads have returned
     virtual void retire(std::shared_ptr<void> object) = 0;
 };

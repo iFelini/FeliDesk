@@ -48,6 +48,9 @@ public:
     uint32_t confirmedFrame() const { return confirmed_; }  // the latest the viewer says it has
     std::string ownName() const { return services_.config().settings().deviceName; }
     bool ended() const { return snapshot().state == HostState::Ended; }
+    // Whether the computer is to be locked once this is over (executor).
+    bool locks() const { return activeSince_ != 0 || lockOwed_; }
+    void oweLock() { lockOwed_ = true; }  // it replaces a session that was owed one
 
 protected:
     Permissions effectivePermissions() const override;
@@ -80,6 +83,11 @@ private:
     bool attemptOpen_ = false;
     bool authenticated_ = false;  // code, password or resume token proven
     bool failing_ = false;
+    bool lockOwed_ = false;
+    // read by the network thread: until accepted, little is listened to
+    std::atomic<bool> admitted_{false};
+    std::atomic<bool> flooded_{false};
+    std::atomic<unsigned> early_{0};
     Permissions permissions_{false, false, false, false, false};
     uint64_t stateSince_ = 0;
     uint64_t activeSince_ = 0;

@@ -94,7 +94,11 @@ void Config::load() {
     read(s, "language", c.language);
     read(s, "deviceName", c.deviceName);
     read(s, "serverUrl", c.serverUrl);
+    // up to 1.12.1 the key was written as it is: still read, sealed at the next save
+    std::string keySealed;
     read(s, "serverKey", c.serverKey);
+    read(s, "serverKeySealed", keySealed);
+    if (!keySealed.empty()) c.serverKey = openString(keySealed);
     read(s, "hostServer", c.hostServer);
     read(s, "serverPort", c.serverPort);
     read(s, "serverRelay", c.serverRelay);
@@ -187,7 +191,7 @@ void Config::save() {
         root["settings"] = {{"language", c.language},
                             {"deviceName", c.deviceName},
                             {"serverUrl", c.serverUrl},
-                            {"serverKey", c.serverKey},
+                            {"serverKeySealed", sealString(c.serverKey)},
                             {"hostServer", c.hostServer},
                             {"serverPort", c.serverPort},
                             {"serverRelay", c.serverRelay},

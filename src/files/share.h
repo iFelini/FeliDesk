@@ -22,6 +22,9 @@ bool isLink(const fs::path& path);
 
 // Picture formats that the chat shows inside the conversation.
 bool isPicture(const fs::path& file);
+// Whether the file starts like one of those formats: a name alone must not hand a file to
+// any of the picture decoders Windows happens to have.
+bool pictureContent(const fs::path& file);
 
 // Whether a folder may be shared: an existing folder on a local drive that is not a whole
 // drive, and neither lies in nor contains the folders of Windows, of installed programs or

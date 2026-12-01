@@ -48,6 +48,10 @@ inline void checkHr(HRESULT hr, const char* what) {
     if (FAILED(hr)) throw HrError(what, hr);
 }
 
+// A name given by the other side, made fit to be shown: one line, nothing invisible or able
+// to turn the writing around, at most `maxChars` characters.
+std::string cleanName(std::string_view text, size_t maxChars);
+
 // Joins an (untrusted) relative UTF-8 path below `base`. Returns nothing if the path
 // is absolute, escapes the base folder, or uses names Windows treats specially.
 std::optional<fs::path> safeJoin(const fs::path& base, std::string_view relative);

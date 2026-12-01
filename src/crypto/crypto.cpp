@@ -120,6 +120,10 @@ bool constantTimeEqual(const void* a, const void* b, size_t size) {
     return diff == 0;
 }
 
+bool sameSecret(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && constantTimeEqual(a.data(), b.data(), a.size());
+}
+
 std::optional<Bytes> dpapiProtect(const Bytes& plain) {
     DATA_BLOB in{static_cast<DWORD>(plain.size()), const_cast<BYTE*>(plain.data())};
     DATA_BLOB entropy{sizeof kDpapiEntropy, reinterpret_cast<BYTE*>(const_cast<char*>(kDpapiEntropy))};

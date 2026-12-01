@@ -10,6 +10,12 @@
 #include "version.h"
 
 namespace fd {
+namespace {
+// Until the owner has answered, the other side only introduces itself and waits: a few
+// small messages. More than this is somebody trying to fill the memory of this computer.
+constexpr size_t kMaxEarlyBytes = 16 * 1024;
+constexpr unsigned kMaxEarlyMessages = 400;
+}  // namespace
 
 HostSession::HostSession(SessionServices& services, const std::string& peerId, Bytes peerKey,
                          const std::string& sessionId)
@@ -92,6 +98,16 @@ void HostSession::start(const Json& offer) {
         s->lastReceived_ = steadyMs();
         if (channel == net::Chan::Control) {
             if (auto text = std::get_if<std::string>(&data)) {
+                if (!s->admitted_ && (text->size() > kMaxEarlyBytes || ++s->early_ > kMaxEarlyMessages)) {
+                    if (!s->flooded_.exchange(true))
+                        ex->post([weak] {
+                            if (auto s = weak.lock()) {
+                                FD_WARN("too much data before the session was accepted");
+                                s->end("protocol", true);
+                            }
+                        });
+                    return;
+                }
                 ex->post([weak, text = std::move(*text)] {
                     auto s = weak.lock();
                     if (!s || s->state_ == HostState::Ended) return;
@@ -210,7 +226,7 @@ void HostSession::onHello(const Json& m) {
     if (!commit || commit->size() != 32) return fail("protocol");
     {
         std::lock_guard lock(mutex_);
-        peerName_ = m.value("name", "").substr(0, 64);
+        peerName_ = cleanName(m.value("name", ""), 64);
     }
     commit_ = *commit;
     nonce_ = crypto::randomBytes(32);
@@ -258,7 +274,7 @@ void HostSession::onReveal(const Json& m) {
     }
     if (method == "resume") {
         auto grant = services_.findResume(peerKey_);
-        if (grant && m.value("mac", "") == confirmationMac(grant->token, "resume", transcript_)) {
+        if (grant && crypto::sameSecret(m.value("mac", ""), confirmationMac(grant->token, "resume", transcript_))) {
             method_ = AuthMethod::Resume;
             authenticated_ = true;
         }
@@ -271,7 +287,8 @@ void HostSession::onPake(const Json& m) {
     auto r2 = base64Decode(m.value("r2", ""));
     Bytes key;
     if (r2 && pake_->readRoundTwo(*r2)) key = pake_->deriveSecret();
-    const bool ok = !key.empty() && m.value("confirm", "") == confirmationMac(key, "viewer", transcript_);
+    const bool ok =
+        !key.empty() && crypto::sameSecret(m.value("confirm", ""), confirmationMac(key, "viewer", transcript_));
     pake_.reset();
     attemptOpen_ = false;
     services_.endAuthAttempt(ok, method_);
@@ -317,6 +334,15 @@ void HostSession::approve(const Permissions& permissions, bool allowUnattended) 
             t.name = s->peerName_;
             t.permissions = permissions;
             t.added = t.lastSeen = unixSeconds();
+            // Switched off, unattended access meant that nobody gets in alone. Switching it on
+            // for this device does not bring the earlier password and devices back with it.
+            if (!s->services_.config().settings().unattendedEnabled) {
+                for (const auto& earlier : s->services_.config().trusted()) {
+                    s->services_.config().revoke(earlier.publicKey);
+                    if (auto raw = base64Decode(earlier.publicKey)) s->services_.revokeResume(*raw);
+                }
+                s->services_.config().update([](Settings& c) { c.unattendedSecret.clear(); });
+            }
             s->services_.config().trust(t);
             s->services_.config().update([](Settings& c) { c.unattendedEnabled = true; });
         }
@@ -338,6 +364,7 @@ void HostSession::accept(const Permissions& permissions) {
         permissions_ = permissions;
         activeSince_ = steadyMs();
     }
+    admitted_ = true;
     trackRemoteControl(permissions.control);
     inputAllowed_ = permissions.control;
     filesAllowed_ = permissions.files;
@@ -682,6 +709,7 @@ void HostSession::disconnect() {
 void HostSession::end(const std::string& reason, bool revoke) {
     if (state_ == HostState::Ended) return;
     const bool wasActive = activeSince_ != 0;
+    const bool lockDue = locks();
     inputAllowed_ = false;
     filesAllowed_ = false;
     sharedAllowed_ = false;
@@ -712,10 +740,9 @@ void HostSession::end(const std::string& reason, bool revoke) {
         services_.revokeResume(peerKey_);
     else if (wasActive)
         services_.expireResumeLater(peerKey_);
-    if (wasActive) {
-        FD_INFO("remote session with {} ended ({})", peerId_, reason);
-        if (services_.config().settings().lockAfterSession && reason != "replaced") LockWorkStation();
-    }
+    if (wasActive) FD_INFO("remote session with {} ended ({})", peerId_, reason);
+    // a session that is replaced hands the lock on to the one that replaces it
+    if (lockDue && reason != "replaced" && services_.config().settings().lockAfterSession) services_.lockComputer();
     services_.changed();
     services_.sessionEnded(shared_from_this());
 }

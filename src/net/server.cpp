@@ -1,11 +1,17 @@
 #include "net/server.h"
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <iphlpapi.h>
+
 #include <juice/juice.h>
 #include <rtc/rtc.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <mutex>
 
 #include <json.hpp>
 
@@ -13,6 +19,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "net/relay_policy.h"
 
 namespace fd::net {
 
@@ -24,6 +31,36 @@ constexpr int kMaxPerAddress = 16;
 constexpr size_t kMaxUnregistered = 128;  // beyond this the oldest of them makes room
 constexpr int kMaxAuthFailuresPerMinute = 10;
 constexpr unsigned long kCredentialLifetimeMs = 24ul * 3600 * 1000;
+// Messages are a few kilobytes: this much unread means the device is not reading.
+constexpr size_t kMaxWaitingBytes = 1024 * 1024;
+constexpr uint64_t kOwnAddressesLifetimeMs = 10000;
+
+std::vector<OwnAddress> ownAddresses() {
+    std::vector<OwnAddress> out;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size = 32 * 1024;
+    std::vector<uint8_t> buffer;
+    ULONG r = ERROR_BUFFER_OVERFLOW;
+    for (int i = 0; i < 3 && r == ERROR_BUFFER_OVERFLOW; ++i) {
+        buffer.resize(size);
+        r = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()),
+                                 &size);
+    }
+    if (r != NO_ERROR) return out;
+    for (auto a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()); a; a = a->Next) {
+        for (auto u = a->FirstUnicastAddress; u; u = u->Next) {
+            char text[INET6_ADDRSTRLEN] = "";
+            const sockaddr* sa = u->Address.lpSockaddr;
+            if (sa->sa_family == AF_INET)
+                inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(sa)->sin_addr, text, sizeof text);
+            else if (sa->sa_family == AF_INET6)
+                inet_ntop(AF_INET6, &reinterpret_cast<const sockaddr_in6*>(sa)->sin6_addr, text, sizeof text);
+            if (const auto address = parseIp(text))
+                out.push_back({*address, static_cast<int>(u->OnLinkPrefixLength)});
+        }
+    }
+    return out;
+}
 
 std::string hostOnly(const std::string& address) {
     auto colon = address.rfind(':');
@@ -51,7 +88,41 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
     std::map<std::string, std::weak_ptr<Client>> byId;
     std::map<std::string, std::pair<int, uint64_t>> authFailures;  // address -> count, window start
     std::atomic<int> online{0};
+    // what the relay thread needs to decide where it may send
+    std::mutex rulesMutex;
+    RelayRules rules;
+    uint64_t ownListed = 0;
     Executor executor;
+
+    void publishDevices() {
+        std::vector<IpAddress> devices;
+        for (const auto& [_, weak] : byId)
+            if (const auto c = weak.lock())
+                if (const auto address = parseIp(c->address)) devices.push_back(*address);
+        std::lock_guard lock(rulesMutex);
+        rules.devices = std::move(devices);
+    }
+
+    static int peerFilter(const char* address, uint16_t port, void* self) noexcept {
+        try {
+            auto& impl = *static_cast<Impl*>(self);
+            const auto peer = parseIp(address);
+            if (!peer) return 0;
+            std::lock_guard lock(impl.rulesMutex);
+            if (!impl.ownListed || steadyMs() - impl.ownListed > kOwnAddressesLifetimeMs) {
+                impl.rules.own = ownAddresses();
+                impl.ownListed = steadyMs();
+            }
+            // without the list of this computer's addresses nothing can be judged
+            if (impl.rules.own.empty() || !relayAllowed(*peer, port, impl.rules)) {
+                FD_WARN("relay: refused to forward to port {} of a protected address", port);
+                return 0;
+            }
+            return 1;
+        } catch (const std::exception&) {
+            return 0;
+        }
+    }
 
     void start() {
         if (config.key.empty()) throw std::runtime_error("a server access key is required");
@@ -91,6 +162,10 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
         juice_server_credentials_t cred{user.c_str(), pass.c_str(), 1};
         j.credentials = &cred;
         j.credentials_count = 1;
+        rules.relayBegin = config.relayPortBegin;
+        rules.relayEnd = config.relayPortEnd;
+        j.cb_peer_filter = &Impl::peerFilter;
+        j.user_ptr = this;
         relay = juice_server_create(&j);
         if (!relay) FD_WARN("STUN/TURN relay could not start on UDP port {}", j.port);
     }
@@ -160,7 +235,7 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
         if (unregistered >= kMaxUnregistered || clients.size() >= kMaxClients) {
             if (oldest == clients.end()) return c->socket->close();  // all places hold devices
             oldest->second->socket->close();
-            clients.erase(oldest);
+            clients.erase(oldest);  // it had not registered
         }
         clients[c->socket.get()] = c;
     }
@@ -221,6 +296,7 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
             c->publicKey = *pub;
             byId[id] = c;
             ++online;
+            publishDevices();
             Json reply = {{"t", "registered"}, {"id", id}};
             if (relay) reply["ice"] = issueCredentials(c);
             send(c, reply);
@@ -234,6 +310,11 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
             auto it = byId.find(to);
             auto target = it != byId.end() ? it->second.lock() : nullptr;
             if (!target) {
+                send(c, {{"t", "undeliverable"}, {"to", to}});
+                return;
+            }
+            // nothing more is kept for a device that is not reading what it already has waiting
+            if (target->socket->bufferedAmount() > kMaxWaitingBytes) {
                 send(c, {{"t", "undeliverable"}, {"to", to}});
                 return;
             }
@@ -257,6 +338,7 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
             if (it != byId.end() && it->second.lock() == c) {
                 byId.erase(it);
                 --online;
+                publishDevices();
             }
         }
         clients.erase(c->socket.get());
@@ -274,6 +356,7 @@ struct RendezvousServer::Impl : std::enable_shared_from_this<RendezvousServer::I
             std::erase_if(clients, [](const auto& kv) { return kv.second->socket->isClosed(); });
             std::erase_if(byId, [](const auto& kv) { return kv.second.expired(); });
             online = static_cast<int>(byId.size());
+            publishDevices();
             std::erase_if(authFailures, [&](const auto& kv) { return now - kv.second.second > 60000; });
             scheduleHousekeeping();
         });

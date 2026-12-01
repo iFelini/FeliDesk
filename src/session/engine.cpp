@@ -383,15 +383,18 @@ void Engine::onOffer(const net::OpenedEnvelope& m) {
     offers_.emplace_back(m.from, now);
 
     auto current = hostSession();
+    bool lockOwed = false;
     if (current && !current->ended()) {
         const bool samePeerReconnecting = current->peerKey() == m.publicKey && m.body.value("resume", false) &&
                                           findResume(m.publicKey).has_value();
         const bool samePendingPeer =
             current->peerKey() == m.publicKey && current->snapshot().state != HostState::Active;
         if (!samePeerReconnecting && !samePendingPeer) return bye("busy");
+        lockOwed = current->locks();
         current->end("replaced", false);
     }
     auto session = std::make_shared<HostSession>(*this, m.from, m.publicKey, sid);
+    if (lockOwed) session->oweLock();
     {
         std::lock_guard lock(mutex_);
         host_ = session;

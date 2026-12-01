@@ -39,6 +39,7 @@
 #include "core/log.h"
 #include "input/clipboard.h"
 #include "files/share.h"
+#include "net/relay_policy.h"
 #include "input/injector.h"
 #include "input/keyboard.h"
 #include "input/remote_guard.h"
@@ -578,6 +579,7 @@ struct Pair {
     std::unique_ptr<Engine> host, viewer;
     video::Device device;
     std::atomic<int> frames{0};
+    std::atomic<int> locks{0};  // times a computer asked to be locked: none of them really is
     uint16_t port = 0;
 
     static std::unique_ptr<Pair> create(const std::wstring& name, const std::function<void(Settings&)>& viewerTweak = {}) {
@@ -586,6 +588,8 @@ struct Pair {
         p->port = static_cast<uint16_t>(23000 + crypto::randomBelow(2000));
         p->host = std::make_unique<Engine>(dir / L"host");
         p->viewer = std::make_unique<Engine>(dir / L"viewer");
+        p->host->setLocker([raw = p.get()] { ++raw->locks; });
+        p->viewer->setLocker([raw = p.get()] { ++raw->locks; });
         p->host->config().update([&](Settings& s) {
             s.hostServer = true;
             s.serverPort = p->port;
@@ -1045,11 +1049,12 @@ void testRelay() {
     pair->viewer->executor().invoke([&] { relay = pair->viewer->peerOptions().serverRelay; });
     REQUIRE(relay.port != 0 && !relay.user.empty());
 
-    auto udp = [] {
+    auto udp = [](std::optional<in_addr> at = {}) {
         SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+        if (at) a.sin_addr = *at;
         bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
         DWORD timeout = 2000;
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
@@ -1069,7 +1074,27 @@ void testRelay() {
         b.resize(n > 0 ? n : 0);
         return b;
     };
-    SOCKET client = udp(), other = udp();
+    // a non-loopback address of this computer: the relay never sends back into loopback
+    sockaddr_in own{};
+    {
+        char host[256] = "";
+        gethostname(host, sizeof host);
+        addrinfo hints{}, *found = nullptr;
+        hints.ai_family = AF_INET;
+        if (getaddrinfo(host, nullptr, &hints, &found) == 0) {
+            for (addrinfo* a = found; a; a = a->ai_next) {
+                const auto candidate = *reinterpret_cast<sockaddr_in*>(a->ai_addr);
+                const uint32_t ip = ntohl(candidate.sin_addr.s_addr);
+                if ((ip >> 24) != 127 && (ip >> 16) != 0xA9FE) {
+                    own = candidate;
+                    break;
+                }
+            }
+            freeaddrinfo(found);
+        }
+    }
+    REQUIRE(own.sin_family == AF_INET);
+    SOCKET client = udp(), other = udp(own.sin_addr);
     sockaddr_in server{};
     server.sin_family = AF_INET;
     server.sin_port = htons(relay.port);
@@ -1108,7 +1133,41 @@ void testRelay() {
     const Bytes allocated = authenticated(0x0003, [&](Stun& m) { m.attribute(0x0019, transportUdp, 4); }, key);
     REQUIRE(allocated.size() >= 20 && allocated[0] == 0x01 && allocated[1] == 0x03);
     sockaddr_in relayed = unxor(stunAttributes(allocated)[0x0016]);
-    inet_pton(AF_INET, "127.0.0.1", &relayed.sin_addr);
+    relayed.sin_addr = own.sin_addr;
+
+    // nowhere inside this computer or its network that no FeliDesk computer uses
+    {
+        auto refusedFor = [&](const char* ip, uint16_t port, uint8_t type) {
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(port);
+            if (ip)
+                inet_pton(AF_INET, ip, &to.sin_addr);
+            else
+                to.sin_addr = own.sin_addr;
+            const Bytes answer = authenticated(type, [&](Stun& m) {
+                if (type == 0x09) {
+                    static uint8_t number = 0;  // a new channel each time
+                    const uint8_t channel[4] = {0x40, ++number, 0, 0};
+                    m.attribute(0x000C, channel, 4);
+                }
+                m.xorAddress(0x0012, to);
+            }, key);
+            return answer.size() >= 20 && answer[0] == 0x01 && answer[1] == (0x10 | type);
+        };
+        CHECK(refusedFor("127.0.0.1", 50000, 0x08));
+        CHECK(refusedFor("127.0.0.1", 50000, 0x09));
+        CHECK(refusedFor(nullptr, 53, 0x08));
+        CHECK(refusedFor(nullptr, 5353, 0x08));
+        CHECK(refusedFor("10.255.255.1", 50000, 0x08));
+        CHECK(refusedFor("192.168.255.254", 50000, 0x09));
+        CHECK(refusedFor("169.254.1.1", 50000, 0x08));
+        CHECK(refusedFor("239.255.255.250", 50000, 0x08));
+        CHECK(refusedFor("255.255.255.255", 50000, 0x08));
+        CHECK(refusedFor("0.0.0.0", 50000, 0x08));
+        CHECK(refusedFor("203.0.113.5", 53, 0x08));
+        CHECK(!refusedFor("203.0.113.5", 50000, 0x08));  // an address on the Internet is fine
+    }
 
     sockaddr_in otherAddress{};
     int len = sizeof otherAddress;
@@ -2321,7 +2380,7 @@ void testHostileInput() {
     REQUIRE(waitState(v, ViewerState::WaitingApproval));
     auto early = PeerAccess::of(*v);
     REQUIRE(early != nullptr);
-    CHECK(early->sendText(net::Chan::Control, "{\"t\":\"chat\",\"text\":" + nestedJson(60000) + "}"));
+    CHECK(early->sendText(net::Chan::Control, "{\"t\":\"chat\",\"text\":" + nestedJson(7000) + "}"));
     Permissions viewOnly{};
     viewOnly.view = true;
     viewOnly.control = viewOnly.audio = viewOnly.files = viewOnly.clipboard = viewOnly.shared = false;
@@ -2363,6 +2422,324 @@ void testHostileInput() {
         const auto chat = v->chat();
         return !chat.empty() && chat.back().text == "anche io";
     }, 5000));
+}
+
+// ---------------------------------------------------------------- security audit
+
+Permissions watchOnly() {
+    Permissions p{};
+    p.view = true;
+    p.control = p.audio = p.files = p.clipboard = p.shared = false;
+    return p;
+}
+
+// A computer that answers a connection request and at once says the session is accepted,
+// without ever proving that it knows the code or password that was typed.
+void checkHastyHost(Pair& pair, AuthMethod method) {
+    RawDevice rogue;
+    REQUIRE(rogue.join(pair.port, pair.host->config().settings().serverKey));
+    net::EnvelopeVerifier verifier;
+    std::shared_ptr<net::Peer> peer;
+    std::string error;
+    auto v = pair.viewer->connect({rogue.identity->id(), method, "ABCDEF", false}, error);
+    REQUIRE(v != nullptr);
+    size_t seen = 0;
+    bool became = false;
+    waitFor([&] {
+        std::vector<std::string> fresh;
+        {
+            std::lock_guard lock(rogue.mutex);
+            fresh.assign(rogue.received.begin() + seen, rogue.received.end());
+            seen = rogue.received.size();
+        }
+        for (const auto& text : fresh) {
+            const Json m = parseJson(text);
+            if (!m.is_object() || m.value("t", "") != "relay") continue;
+            const std::string from = m.value("from", "");
+            const auto opened = verifier.open(m["env"], from, rogue.identity->id());
+            if (!opened) continue;
+            if (!peer && opened->body.value("k", "") == "offer") {
+                net::PeerOptions options;
+                options.offerer = false;
+                options.sessionId = opened->body.value("sid", "");
+                auto channel = std::make_shared<std::weak_ptr<net::Peer>>();
+                net::Peer::Callbacks cb;
+                cb.signal = [&rogue, from](const Json& body) {
+                    rogue.socket->send(Json{{"t", "relay"},
+                                            {"to", from},
+                                            {"env", net::sealEnvelope(*rogue.identity, from, body)}}
+                                           .dump());
+                };
+                cb.open = [channel] {
+                    if (auto p = channel->lock())
+                        p->sendText(net::Chan::Control,
+                                    Json{{"t", "accepted"},
+                                         {"perms", watchOnly().toJson()},
+                                         {"token", base64Encode(Bytes(32, 7))},
+                                         {"name", "Falso"}}
+                                        .dump());
+                };
+                cb.lost = [](const std::string&) {};
+                cb.message = [](net::Chan, rtc::message_variant&&) {};
+                peer = net::Peer::create(options, std::move(cb));
+                *channel = peer;
+            }
+            if (peer) peer->handleSignal(opened->body);
+        }
+        const auto state = v->snapshot().state;
+        became = became || state == ViewerState::Active;
+        return became || state == ViewerState::Ended;
+    }, 15000);
+    CHECK(!became);
+    CHECK(waitState(v, ViewerState::Ended, 3000));
+    if (peer) peer->close();
+}
+
+// A client of the rendezvous server that registers and then never reads again.
+struct DeafDevice {
+    SOCKET s = INVALID_SOCKET;
+    std::shared_ptr<crypto::Identity> identity = crypto::Identity::generate();
+    bool readExactly(void* out, int n) {
+        auto p = static_cast<char*>(out);
+        while (n > 0) {
+            const int got = recv(s, p, n, 0);
+            if (got <= 0) return false;
+            p += got;
+            n -= got;
+        }
+        return true;
+    }
+    std::string frame() {
+        uint8_t head[2];
+        if (!readExactly(head, 2)) return {};
+        size_t n = head[1] & 127;
+        if (n == 126) {
+            uint8_t more[2];
+            if (!readExactly(more, 2)) return {};
+            n = static_cast<size_t>(more[0]) << 8 | more[1];
+        }
+        std::string body(n, '\0');
+        return readExactly(body.data(), static_cast<int>(n)) ? body : std::string();
+    }
+    void sendFrame(const std::string& text) {  // a text frame with an all-zero mask
+        std::string f{'\x81', static_cast<char>(0x80 | 126), static_cast<char>(text.size() >> 8),
+                      static_cast<char>(text.size() & 255), 0, 0, 0, 0};
+        f += text;
+        send(s, f.data(), static_cast<int>(f.size()), 0);
+    }
+    bool join(uint16_t port, const std::string& key) {
+        s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        const int tiny = 4096;
+        setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&tiny), sizeof tiny);
+        const DWORD timeout = 5000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
+        to.sin_port = htons(port);
+        if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof to) != 0) return false;
+        const std::string hello =
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        send(s, hello.data(), static_cast<int>(hello.size()), 0);
+        std::string answer;
+        char c;
+        while (answer.find("\r\n\r\n") == std::string::npos && answer.size() < 4000 && readExactly(&c, 1)) answer += c;
+        const std::string nonce = parseJson(frame()).value("nonce", "");
+        if (nonce.empty()) return false;
+        const std::string pub = base64Encode(identity->publicKey());
+        const auto mac = crypto::hmacSha256(Bytes(key.begin(), key.end()), "FeliDesk-server-v1\n" + nonce + "\n" + pub);
+        sendFrame(Json{{"t", "register"},
+                       {"pub", pub},
+                       {"sig", base64Encode(identity->sign("FeliDesk-register-v1\n" + nonce))},
+                       {"mac", base64Encode(mac.data(), mac.size())}}
+                      .dump());
+        return frame().find("registered") != std::string::npos;
+    }
+    ~DeafDevice() {
+        if (s != INVALID_SOCKET) closesocket(s);
+    }
+};
+
+void testAudit() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    const std::string newLine = "\n", reversing = "\xE2\x80\xAE";  // U+202E, right to left override
+
+    // names that would write false lines, or show a file's extension backwards
+    const fs::path base = tempRoot() / L"names";
+    CHECK(!safeJoin(base, "foto" + reversing + "gnp.exe"));
+    CHECK(!safeJoin(base, "a\xC2\x85" "b.txt"));  // a C1 control character
+    CHECK(safeJoin(base, "citt\xC3\xA0 \xE6\x96\x87.txt").has_value());
+
+    // the server key is not kept as readable text
+    {
+        const fs::path dir = tempRoot() / L"sealed-key";
+        const std::string key = "chiave-del-server-di-prova-0123456789";
+        {
+            Config c(dir);
+            c.update([&](Settings& s) { s.serverKey = key; });
+        }
+        const auto raw = readFile(dir / L"settings.json");
+        REQUIRE(raw.has_value());
+        CHECK(std::string(raw->begin(), raw->end()).find(key) == std::string::npos);
+        CHECK(Config(dir).settings().serverKey == key);
+        // the readable key of earlier versions is still understood, and sealed at the next save
+        const std::string old = Json{{"settings", {{"serverKey", key}}}}.dump();
+        writeFileAtomic(dir / L"settings.json", old.data(), old.size());
+        Config c(dir);
+        CHECK(c.settings().serverKey == key);
+        c.update([](Settings& s) { s.fps = 30; });
+        const auto again = readFile(dir / L"settings.json");
+        CHECK(again && std::string(again->begin(), again->end()).find(key) == std::string::npos);
+    }
+
+    // only files that really are common pictures reach the decoders of Windows
+    {
+        const fs::path dir = tempRoot() / L"pictures";
+        fs::create_directories(dir);
+        auto is = [&](const std::string& content) {
+            writeFileAtomic(dir / L"x.png", content.data(), content.size());
+            return files::pictureContent(dir / L"x.png");
+        };
+        CHECK(is(std::string("\x89PNG\r\n\x1a\n", 8) + "...."));
+        CHECK(is("\xff\xd8\xff\xe0 jpeg") && is("GIF89a..") && is("BM......") && is("RIFF....WEBPVP8 "));
+        CHECK(!is("II*. a TIFF under another name") && !is("RIFF....WAVEfmt ") && !is("<svg></svg>") && !is(""));
+    }
+
+    // the relay rules, also for the addresses this computer has no way to try
+    {
+        auto ip = [](const char* text) { return *net::parseIp(text); };
+        net::RelayRules rules;
+        rules.own = {{ip("192.168.1.10"), 24}, {ip("2001:db8:1::10"), 64}, {ip("203.0.113.9"), 24}};
+        rules.devices = {ip("192.168.1.20"), ip("2001:db8:1::20"), ip("100.100.1.2")};
+        rules.relayBegin = 40000;
+        rules.relayEnd = 40010;
+        auto may = [&](const char* to, uint16_t port) { return net::relayAllowed(ip(to), port, rules); };
+        CHECK(may("192.168.1.10", 50000) && may("192.168.1.20", 61000) && may("100.100.1.2", 55000));
+        CHECK(may("192.168.1.10", 40005) && !may("192.168.1.10", 40011) && !may("192.168.1.10", 3389));
+        CHECK(!may("192.168.1.1", 50000) && !may("192.168.1.20", 1900) && !may("10.0.0.1", 50000));
+        CHECK(may("2001:db8:1::20", 50000) && !may("2001:db8:1::1", 50000) && may("2001:db8:2::1", 50000));
+        CHECK(!may("::1", 50000) && !may("fe80::1%4", 50000) && !may("ff02::1", 50000) && !may("fd00::1", 50000));
+        CHECK(!may("::ffff:127.0.0.1", 50000) && !may("::ffff:192.168.1.1", 50000));
+        CHECK(may("198.51.100.7", 3478) && !may("198.51.100.7", 443) && !may("203.0.113.1", 50000));
+        CHECK(!net::parseIp("not an address") && net::parseIp("[::1]") == net::parseIp("::1"));
+    }
+
+    // the log stays within its size while the program runs, not only at the next start
+    {
+        const fs::path log = tempRoot() / L"rotation" / L"x.log";
+        logInit(log);
+        const std::string line(1000, 'x');
+        for (int i = 0; i < 5000; ++i) logWrite("INFO ", line);
+        std::error_code ec;
+        CHECK(fs::file_size(log, ec) < 3 * 1024 * 1024);
+        logInit(tempRoot() / L"tests.log");
+    }
+
+    // a program answering in the other computer's place skips the proof of code or password
+    {
+        auto pair = Pair::create(L"hasty");
+        REQUIRE(pair->online());
+        checkHastyHost(*pair, AuthMethod::Code);
+        checkHastyHost(*pair, AuthMethod::Password);
+    }
+
+    // the server stops keeping messages for a device that does not read them
+    {
+        auto pair = Pair::create(L"deaf");
+        REQUIRE(pair->online());
+        const std::string key = pair->host->config().settings().serverKey;
+        DeafDevice deaf;
+        REQUIRE(deaf.join(pair->port, key));
+        RawDevice talker;
+        REQUIRE(talker.join(pair->port, key));
+        const std::string message = Json{{"t", "relay"},
+                                         {"to", deaf.identity->id()},
+                                         {"env", {{"filler", std::string(60000, 'x')}}}}
+                                        .dump();
+        for (int i = 0; i < 150; ++i) {
+            talker.socket->send(message);
+            Sleep(30);
+        }
+        CHECK(!talker.waitFor_("undeliverable").empty());  // the rest is refused
+    }
+
+    // locking after a session cannot be dodged by asking to reconnect and then giving up
+    {
+        auto pair = Pair::create(L"lock");
+        REQUIRE(pair->online());
+        pair->host->config().update([](Settings& s) { s.lockAfterSession = true; });
+        auto v = pair->connect(AuthMethod::Ask, "");
+        REQUIRE(v != nullptr);
+        REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+        pair->host->hostSession()->approve(watchOnly(), false);
+        REQUIRE(waitState(v, ViewerState::Active));
+        const std::string host = pair->host->myId(), sid = "0123456789abcdef";
+        Engine& attacker = *pair->viewer;
+        attacker.executor().invoke(
+            [&] { attacker.sendSignal(host, {{"k", "offer"}, {"sid", sid}, {"resume", true}, {"sdp", "v=0"}}); });
+        Sleep(300);
+        v->disconnect();
+        attacker.executor().invoke([&] { attacker.sendSignal(host, {{"k", "bye"}, {"sid", sid}}); });
+        CHECK(waitNoHost(*pair->host));
+        CHECK(pair->locks == 1);
+    }
+
+    // switching unattended access on again from a request brings back only that device
+    {
+        auto pair = Pair::create(L"reactivate");
+        REQUIRE(pair->online());
+        pair->host->setUnattendedPassword("password-vecchia-123");
+        TrustedEntry earlier;
+        earlier.publicKey = base64Encode(crypto::Identity::generate()->publicKey());
+        earlier.name = "Di prima";
+        pair->host->config().trust(earlier);
+        pair->host->config().update([](Settings& s) { s.unattendedEnabled = false; });
+        auto v = pair->connect(AuthMethod::Ask, "");
+        REQUIRE(v != nullptr);
+        REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+        pair->host->hostSession()->approve(watchOnly(), true);
+        REQUIRE(waitState(v, ViewerState::Active));
+        CHECK(pair->host->config().settings().unattendedEnabled);
+        CHECK(pair->host->config().settings().unattendedSecret.empty());
+        CHECK(pair->host->config().trusted().size() == 1);
+        v->disconnect();
+        CHECK(waitNoHost(*pair->host));
+    }
+
+    // before the owner has answered, only the few small messages of the request are taken
+    for (const bool many : {false, true}) {
+        auto pair = Pair::create(many ? L"early-many" : L"early-large");
+        REQUIRE(pair->online());
+        auto v = pair->connect(AuthMethod::Ask, "");
+        REQUIRE(v != nullptr);
+        REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+        REQUIRE(waitState(v, ViewerState::WaitingApproval));
+        auto peer = PeerAccess::of(*v);
+        REQUIRE(peer != nullptr);
+        if (many)
+            for (int i = 0; i < 600; ++i) peer->sendText(net::Chan::Control, "{\"t\":\"x\"}");
+        else
+            peer->sendText(net::Chan::Control, "{\"t\":\"x\",\"filler\":\"" + std::string(1 << 20, 'x') + "\"}");
+        CHECK(waitNoHost(*pair->host, 5000));
+    }
+
+    // the name a computer gives itself is shown as one plain line
+    {
+        const std::string evil = "Maria" + newLine + "(verificata)" + reversing + "gnp";
+        auto pair = Pair::create(L"evil-name", [&](Settings& s) { s.deviceName = evil; });
+        REQUIRE(pair->online());
+        auto v = pair->connect(AuthMethod::Ask, "");
+        REQUIRE(v != nullptr);
+        REQUIRE(waitHost(*pair->host, HostState::AwaitingApproval));
+        const std::string shown = pair->host->hostSession()->snapshot().peerName;
+        CHECK(shown.rfind("Maria", 0) == 0 && shown.find(newLine) == std::string::npos &&
+              shown.find(reversing) == std::string::npos);
+        v->disconnect();
+        CHECK(waitNoHost(*pair->host));
+    }
+    WSACleanup();
 }
 
 // ---------------------------------------------------------------- audio of single applications
@@ -3512,6 +3889,7 @@ int wmain(int argc, wchar_t** argv) {
         {"keyboard", testKeyboard},
         {"updates", testUpdates},
         {"hostile-input", testHostileInput},
+        {"audit", testAudit},
         {"png", testImage},
         {"video-codec", testCodec},
         {"audio", testAudio},

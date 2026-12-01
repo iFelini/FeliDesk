@@ -105,6 +105,7 @@ void ViewerSession::openPeer() {
     pake_.reset();
     pakeKey_.clear();
     pakeVerified_ = false;
+    introduced_ = false;
     net::PeerOptions options = services_.peerOptions();
     options.offerer = true;
     sessionId_ = hexEncode(crypto::randomBytes(12).data(), 12);
@@ -240,7 +241,7 @@ void ViewerSession::onHelloAck(const Json& m) {
     if (local.empty() || remote.empty()) return end("protocol");
     {
         std::lock_guard lock(mutex_);
-        peerName_ = m.value("name", "").substr(0, 64);
+        peerName_ = cleanName(m.value("name", ""), 64);
         transcript_ = makeTranscript(peerKey_, services_.identity()->publicKey(), remote, local, *hostNonce, nonce_);
     }
     Json reveal = {{"t", "reveal"}, {"nonce", base64Encode(nonce_)}, {"settings", settingsJson()}};
@@ -266,6 +267,7 @@ void ViewerSession::onHelloAck(const Json& m) {
         used_ = AuthMethod::Ask;
         reveal["method"] = "ask";
     }
+    introduced_ = true;
     send(reveal);
     services_.changed();
 }
@@ -293,11 +295,15 @@ void ViewerSession::onControl(const Json& m) {
                   {"confirm", confirmationMac(pakeKey_, "viewer", transcript_)}});
         } else if (type == "pake_ok" && !pakeKey_.empty()) {
             // The host proves it knows the password too: no one sits in the middle.
-            if (m.value("confirm", "") != confirmationMac(pakeKey_, "host", transcript_)) return end("mitm");
+            if (!crypto::sameSecret(m.value("confirm", ""), confirmationMac(pakeKey_, "host", transcript_)))
+                return end("mitm");
             pakeVerified_ = true;
         } else if (type == "waiting") {
             if (state_ != ViewerState::Reconnecting) setState(ViewerState::WaitingApproval);
         } else if (type == "accepted") {
+            // Before the introduction nothing says which proof is owed: refusing here is what
+            // makes the check below hold.
+            if (!introduced_) return end("protocol");
             // A host that skipped password verification must not be trusted with the session.
             if ((used_ == AuthMethod::Code || used_ == AuthMethod::Password) && !pakeVerified_) return end("mitm");
             onAccepted(m);
@@ -325,7 +331,8 @@ void ViewerSession::onControl(const Json& m) {
             monitors_.clear();
             for (const Json& e : m.value("list", Json::array())) {
                 if (monitors_.size() >= 32) break;
-                monitors_.push_back({e.value("name", ""), e.value("w", 0), e.value("h", 0), e.value("primary", false)});
+                monitors_.push_back(
+                    {cleanName(e.value("name", ""), 64), e.value("w", 0), e.value("h", 0), e.value("primary", false)});
             }
             // a number outside the list would be read past its end by whoever draws
             const int last = std::max(static_cast<int>(monitors_.size()) - 1, 0);
@@ -345,7 +352,7 @@ void ViewerSession::onControl(const Json& m) {
             for (const Json& e : m["list"]) {
                 if (apps.size() >= 64) break;
                 if (!e.is_object()) continue;
-                RemoteApp app{e.value("id", ""), e.value("name", "").substr(0, 80), e.value("active", false), {}};
+                RemoteApp app{e.value("id", ""), cleanName(e.value("name", ""), 80), e.value("active", false), {}};
                 if (!app.id.empty() && app.id.size() <= 260) apps.push_back(std::move(app));
             }
         {
@@ -371,7 +378,7 @@ void ViewerSession::onAccepted(const Json& m) {
     {
         std::lock_guard lock(mutex_);
         granted_ = Permissions::fromJson(m.value("perms", Json::object()));
-        peerName_ = m.value("name", peerName_).substr(0, 64);
+        peerName_ = cleanName(m.value("name", peerName_), 64);
         // offer HEVC only when the host can encode it and this PC can decode it
         hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
         if (token && token->size() == 32) token_ = *token;

@@ -54,6 +54,22 @@ bool isPicture(const fs::path& file) {
     return false;
 }
 
+bool pictureContent(const fs::path& file) {
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0,
+                           nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char head[12] = {};
+    DWORD n = 0;
+    const bool read = ReadFile(h, head, sizeof head, &n, nullptr) != 0;
+    CloseHandle(h);
+    if (!read) return false;
+    const std::string_view start(head, n);
+    using namespace std::string_view_literals;
+    return start.starts_with("\x89PNG\r\n\x1a\n"sv) || start.starts_with("\xff\xd8\xff"sv) ||
+           start.starts_with("GIF87a"sv) || start.starts_with("GIF89a"sv) || start.starts_with("BM"sv) ||
+           (n == 12 && start.starts_with("RIFF"sv) && start.substr(8) == "WEBP"sv);
+}
+
 bool shareableFolder(const fs::path& folder, const fs::path& ownData) {
     const std::wstring& raw = folder.native();
     // drive letters only: a network path would make this computer sign in elsewhere

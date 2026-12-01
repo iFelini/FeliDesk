@@ -472,10 +472,14 @@ void App::copyText(const std::wstring& text) {
 void App::openPath(const fs::path& path) {
     // Folders only: opening arbitrary received files is left to the user and Explorer.
     std::error_code ec;
-    if (fs::is_directory(path, ec) || files::isPicture(path) || path.extension() == L".txt" ||
-        path.extension() == L".log" ||
-        path.extension() == L".md")
+    if (fs::is_directory(path, ec)) {
+        // with the final separator Windows cannot take "folder" for "folder.exe" or ".bat"
+        const std::wstring folder = (path / L"").native();
+        ShellExecuteW(nullptr, L"explore", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (files::isPicture(path) || path.extension() == L".txt" || path.extension() == L".log" ||
+               path.extension() == L".md") {
         ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
 }
 
 }  // namespace fd::ui

@@ -1,0 +1,86 @@
+diff --git a/include/juice/juice.h b/include/juice/juice.h
+index e43db6c..c58ff16 100644
+--- a/include/juice/juice.h
++++ b/include/juice/juice.h
+@@ -149,6 +149,11 @@ typedef struct juice_server_credentials {
+ 	int allocations_quota;
+ } juice_server_credentials_t;
+ 
++// Whether datagrams may be relayed to this peer (numeric address and port).
++// Called on the server thread. Non-zero allows it.
++#define JUICE_HAS_PEER_FILTER 1
++typedef int (*juice_cb_peer_filter_t)(const char *address, uint16_t port, void *user_ptr);
++
+ typedef struct juice_server_config {
+ 	juice_server_credentials_t *credentials;
+ 	int credentials_count;
+@@ -165,6 +170,9 @@ typedef struct juice_server_config {
+ 
+ 	const char *realm;
+ 
++	juice_cb_peer_filter_t cb_peer_filter; // optional: NULL relays to any peer
++	void *user_ptr;                        // passed to cb_peer_filter
++
+ } juice_server_config_t;
+ 
+ JUICE_EXPORT juice_server_t *juice_server_create(const juice_server_config_t *config);
+diff --git a/src/server.c b/src/server.c
+index 8ba4fd9..eb84ca0 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -130,6 +130,8 @@ juice_server_t *server_create(const juice_server_config_t *config) {
+ 	server->config.max_allocations =
+ 	    config->max_allocations > 0 ? config->max_allocations : SERVER_DEFAULT_MAX_ALLOCATIONS;
+ 	server->config.max_peers = config->max_peers;
++	server->config.cb_peer_filter = config->cb_peer_filter;
++	server->config.user_ptr = config->user_ptr;
+ 	server->config.bind_address = alloc_string_copy(config->bind_address, &alloc_failed);
+ 	server->config.external_address = alloc_string_copy(config->external_address, &alloc_failed);
+ 	server->config.port = config->port;
+@@ -986,6 +988,19 @@ error:
+ 	return -1;
+ }
+ 
++static bool server_peer_allowed(juice_server_t *server, const addr_record_t *peer) {
++	if (!server->config.cb_peer_filter)
++		return true;
++
++	char host[ADDR_MAX_NUMERICHOST_LEN];
++	if (getnameinfo((const struct sockaddr *)&peer->addr, peer->len, host, sizeof(host), NULL, 0,
++	                NI_NUMERICHOST) != 0)
++		return false;
++
++	return server->config.cb_peer_filter(host, addr_get_port((const struct sockaddr *)&peer->addr),
++	                                     server->config.user_ptr) != 0;
++}
++
+ int server_process_turn_create_permission(juice_server_t *server, const stun_message_t *msg,
+                                           const addr_record_t *src,
+                                           const juice_server_credentials_t *credentials) {
+@@ -1017,6 +1032,14 @@ int server_process_turn_create_permission(juice_server_t *server, const stun_mes
+ 		                                credentials);
+ 	}
+ 
++	// RFC 8656: if any of the addresses is forbidden, nothing is permitted
++	for (size_t i = 0; i < msg->peers_size; ++i) {
++		if (!server_peer_allowed(server, msg->peers + i))
++			return server_answer_stun_error(server, msg->transaction_id, src, msg->msg_method,
++			                                403, // Forbidden
++			                                credentials);
++	}
++
+ 	for (size_t i = 0; i < msg->peers_size; ++i) {
+ 		const addr_record_t *peer = msg->peers + i;
+ 		if (!turn_set_permission(&alloc->map, msg->transaction_id, peer, PERMISSION_LIFETIME)) {
+@@ -1083,6 +1106,11 @@ int server_process_turn_channel_bind(juice_server_t *server, const stun_message_
+ 	// record that the channel binding is now active. It also updates its data structures to record
+ 	// that the corresponding permission has been installed or refreshed.
+ 	const addr_record_t *peer = msg->peers;
++	if (!server_peer_allowed(server, peer))
++		return server_answer_stun_error(server, msg->transaction_id, src, msg->msg_method,
++		                                403, // Forbidden
++		                                credentials);
++
+ 	if (!turn_bind_channel(&alloc->map, peer, msg->transaction_id, channel, BIND_LIFETIME)) {
+ 		server_answer_stun_error(server, msg->transaction_id, src, msg->msg_method, 500,
+ 		                         credentials);

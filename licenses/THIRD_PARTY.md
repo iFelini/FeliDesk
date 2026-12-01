@@ -12,11 +12,14 @@ ufficiali con `scripts/fetch-deps.ps1`. I testi completi delle licenze sono in q
 | Mbed TLS | 3.6.8 | TLS/DTLS, EC J-PAKE | Apache-2.0 (a scelta GPL-2.0+) | https://github.com/Mbed-TLS/mbedtls |
 | Opus | 1.5.2 | codec audio | BSD-3-Clause | https://github.com/xiph/opus |
 | JSON for Modern C++ | 3.12.0 | formato dei messaggi e delle impostazioni | MIT | https://github.com/nlohmann/json |
-| Outfit (font) | ramo main | tipografia dell'interfaccia | SIL OFL 1.1 | https://github.com/Outfitio/Outfit-Fonts |
+| Outfit (font) | commit 9027738 | tipografia dell'interfaccia | SIL OFL 1.1 | https://github.com/Outfitio/Outfit-Fonts |
 
-Per la licenza MPL-2.0 il codice sorgente dei file coperti è disponibile, invariato, agli indirizzi
-indicati sopra (libdatachannel al commit `bdd115e4f8f303591cb8d1932efed4375036a112`, libjuice al
-commit `9924b454794e00237192c799b7d07d9c7b00af2e`).
+Per la licenza MPL-2.0 il codice sorgente dei file coperti è disponibile agli indirizzi indicati
+sopra (libdatachannel al commit `bdd115e4f8f303591cb8d1932efed4375036a112`, libjuice al commit
+`9924b454794e00237192c799b7d07d9c7b00af2e`). FeliDesk modifica due file di libjuice (`juice.h` e
+`server.c`, per decidere verso quali indirizzi il relè può inoltrare): le modifiche, con la stessa
+licenza, sono in `patches/libjuice-peer-filter.patch` nel repository
+https://github.com/maxim-cognigni/FeliDesk.
 
 ## Componenti di Windows
 

@@ -128,6 +128,7 @@ private:
     std::unique_ptr<crypto::Jpake> pake_;
     Bytes pakeKey_;
     bool pakeVerified_ = false;
+    bool introduced_ = false;  // this connection's hello has been answered
     AuthMethod used_ = AuthMethod::Ask;
     Permissions granted_{false, false, false, false, false};
     StreamPreferences preferences_;

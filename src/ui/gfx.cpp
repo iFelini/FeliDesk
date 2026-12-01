@@ -8,6 +8,7 @@
 #include <cstdlib>
 
 #include "core/log.h"
+#include "files/share.h"
 #include "ui/backdrop.h"
 
 namespace fd::ui {
@@ -306,6 +307,7 @@ ID2D1Bitmap* Canvas::loadPicture(const std::wstring& file) {
     if (auto it = pictures_.find(file); it != pictures_.end()) return it->second.Get();
     if (pictures_.size() > 48) pictures_.clear();
     auto& slot = pictures_[file];
+    if (!files::pictureContent(file)) return nullptr;
     ComPtr<IWICImagingFactory> factory;
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
