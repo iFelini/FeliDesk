@@ -83,6 +83,14 @@ if DISPLAY=:77 "$G" wait "Connection request — FeliDesk" 15 > /dev/null; then 
 sleep 1
 shot :77 gui-3-request
 DISPLAY=:78 "$G" wait "FeliDesk — connection" 3 > /dev/null && ok "the other computer shows its waiting window" || bad "the other computer shows its waiting window"
+# the access to the files starts off: the person here turns it on for this session
+ON="49 123 255 14"
+BEFORE=$(DISPLAY=:77 "$G" count "Connection request — FeliDesk" $ON)
+DISPLAY=:77 "$G" click 835 469   # File system access
+sleep 1
+AFTER=$(DISPLAY=:77 "$G" count "Connection request — FeliDesk" $ON)
+echo "    blue of the switches before and after turning on the file access: $BEFORE $AFTER"
+[ "${AFTER:-0}" -gt $((${BEFORE:-0} + 300)) ] && ok "the access to the files starts off and can be turned on" || bad "the access to the files starts off and can be turned on"
 DISPLAY=:77 "$G" click 756 666   # Accept
 
 # --- the session
