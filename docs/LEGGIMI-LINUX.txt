@@ -10,18 +10,20 @@ Licenza: PolyForm Noncommercial 1.0.0 (uso non commerciale). Vedi il file LICENS
 
 COSA SERVE
 ----------
-- Linux x86-64 con una sessione grafica X11 (Xorg). Su Wayland puoi CONTROLLARE altri computer
-  (il programma gira nello strato di compatibilita' XWayland), ma NON farti controllare: vedi sotto
-  "Perche' Wayland no". Molte distribuzioni permettono di scegliere "Xorg" o "X11" nella schermata
-  di accesso.
+- Linux x86-64 con una sessione grafica X11 (Xorg), oppure Wayland con NIRI, Sway o Hyprland (vedi
+  sotto "Wayland"). Su GNOME e KDE in Wayland puoi controllare altri computer, ma non farti controllare:
+  in quel caso accedi con una sessione "Xorg" / "X11".
+- Su Wayland serve XWayland (su niri: il pacchetto xwayland-satellite), perche' le finestre del
+  programma sono finestre X.
 - Il programma e' compilato su una distribuzione recente (glibc 2.43 o piu' nuova: Ubuntu 26.04,
   Fedora 44, Arch/CachyOS aggiornate). Su una piu' vecchia non parte: in quel caso si ricompila dai
   sorgenti (vedi in fondo), e' un comando solo.
 - Librerie (di solito gia' presenti): libX11, libXtst, libXfixes, libXrandr, libXi, libXrender,
-  libpulse (o pipewire-pulse), libcairo, libfreetype, libopenh264, libglib2.0 (per l'icona).
-  Debian/Ubuntu: sudo apt install libopenh264-8 libcairo2 libpulse0 libxtst6 libxrandr2 libxi6 libxfixes3 libxrender1 libglib2.0-0
-  Arch/CachyOS:  sudo pacman -S openh264 cairo libpulse libxtst libxrandr libxi libxfixes libxrender glib2
-  Fedora:        sudo dnf install openh264 cairo pulseaudio-libs libXtst libXrandr libXi libXfixes libXrender glib2
+  libpulse (o pipewire-pulse), libcairo, libfreetype, libopenh264, libglib2.0 (per l'icona),
+  libwayland-client, libxkbcommon.
+  Debian/Ubuntu: sudo apt install libopenh264-8 libcairo2 libpulse0 libxtst6 libxrandr2 libxi6 libxfixes3 libxrender1 libglib2.0-0 libwayland-client0 libxkbcommon0
+  Arch/CachyOS:  sudo pacman -S openh264 cairo libpulse libxtst libxrandr libxi libxfixes libxrender glib2 wayland libxkbcommon
+  Fedora:        sudo dnf install openh264 cairo pulseaudio-libs libXtst libXrandr libXi libXfixes libXrender glib2 libwayland-client libxkbcommon
                  (openh264 sta nel deposito "fedora-cisco-openh264": dnf config-manager --enable fedora-cisco-openh264)
 - Per le prove automatiche: Xvfb e PulseAudio (apt install xvfb pulseaudio-utils pulseaudio).
 
@@ -70,7 +72,8 @@ Per CONTROLLARE un computer: scrivi il suo ID (9 cifre) e scegli "Chiedi di entr
 "Password", poi "Collegati". Sul computer controllato compare la richiesta con un CODICE DI
 CONTROLLO di 6 cifre: deve essere UGUALE a quello che vedi tu. Mentre la sessione e' attiva, sul
 computer controllato c'e' sempre un'isola in alto con "chi sta controllando", chat, file e il tasto
-Disconnetti: non si puo' nascondere ne' chiudere.
+Disconnetti: non si puo' nascondere ne' chiudere. Su X11 anche Ctrl+Alt+Fine interrompe subito la
+sessione (non Ctrl+Alt+F12 come su Windows: su Linux cambierebbe console).
 
 
 DA TERMINALE (senza finestra principale)
@@ -79,6 +82,7 @@ DA TERMINALE (senza finestra principale)
     felidesk view 123456789 --code ABCDEF mostra lo schermo di un altro computer in una finestra
     felidesk config --invite "felidesk://..." --name "Il mio computer"
     felidesk server --port 21116          il server di collegamento
+    felidesk stop                         interrompe la sessione sul computer controllato
 Dati e impostazioni: ~/.config/FeliDesk  (--data CARTELLA per un altro profilo, utile per provare
 host e viewer sullo stesso computer). Registro: ~/.config/FeliDesk/felidesk.log
 
@@ -106,22 +110,32 @@ Con le prove automatiche (sh prove/test-linux.sh prove) su due schermi virtuali,
   visualizzatore Windows (immagine, mouse, click, tasti, chat, fine), e un host Windows visto da un
   visualizzatore Linux (immagine; il controllo di Windows da Linux non e' stato provato);
 - guardare un altro computer da un desktop Wayland (XWayland);
+- FARSI CONTROLLARE su Wayland con i protocolli di niri, Sway e Hyprland: provato con Sway senza
+  monitor (immagine, clic nel punto giusto, tasti anche con caratteri che la tastiera non ha); NON
+  ancora provato su niri o Hyprland veri;
 - crittografia, firme e controllo dell'identita' compatibili con la versione per Windows.
 
 
-PERCHE' WAYLAND NO (per farsi controllare)
-------------------------------------------
-Con X11 un programma puo' leggere tutto lo schermo e muovere mouse e tastiera: FeliDesk fa cosi'.
-Wayland lo vieta di proposito: un programma vede solo le proprie finestre. L'unica strada e' chiedere
-il permesso al desktop attraverso i "portali" (uno per lo schermo, con PipeWire, e uno per mouse e
-tastiera), che GNOME, KDE e gli altri realizzano in modo diverso e non tutti offrono. Sono due pezzi
-nuovi del programma, non ancora scritti. Su Wayland la finestra principale lo dice con una scritta
-arancione sotto il tuo codice; chat e file funzionano.
+WAYLAND (niri, Sway, Hyprland)
+------------------------------
+Wayland vieta ai programmi di leggere lo schermo e muovere mouse e tastiera, ma questi compositori
+offrono dei protocolli per farlo (wlr-screencopy, wlr-virtual-pointer, virtual-keyboard): FeliDesk
+li usa da solo, senza impostazioni. Cose diverse da X11:
+- per interrompere una sessione non c'e' una scorciatoia propria del programma: usa il tasto
+  Disconnetti dell'isola, oppure assegna un tasto al comando "felidesk stop". Su niri, in
+  ~/.config/niri/config.kdl, dentro binds { }:
+      Ctrl+Alt+End { spawn "sh" "-c" "$HOME/.local/bin/felidesk stop"; }
+- l'isola e' una finestra normale: se cambi spazio di lavoro resta in quello di prima;
+- non ci sono i nomi accanto ai puntatori; chi guarda vede il puntatore del computer nel video;
+- il programma non puo' distinguere i tuoi clic da quelli di chi controlla: per un attimo dopo ogni
+  suo movimento i clic sulle finestre di FeliDesk contano come suoi (non puo' darsi permessi da solo).
+Su GNOME e KDE in Wayland questi protocolli non ci sono: la finestra principale lo dice con una
+scritta arancione; da li' puoi controllare altri computer, chat e file funzionano.
 
 
 COSA NON C'E' (ancora)
 ----------------------
-- Farsi controllare su Wayland.
+- Farsi controllare su Wayland con GNOME o KDE.
 - Gli aggiornamenti automatici: si aggiorna scaricando la nuova versione.
 - I nomi accanto ai puntatori si vedono anche nell'immagine trasmessa (Windows li esclude, X11 non
   lo permette), e il puntatore di sistema non cambia colore come su Windows.
@@ -147,7 +161,7 @@ RICOMPILARE (serve cmake, ninja, gcc o clang, e le librerie di sviluppo)
 ------------------------------------------------------------------------
 Debian/Ubuntu:
       sudo apt install build-essential cmake ninja-build pkg-config libx11-dev libxtst-dev libxfixes-dev \
-           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev git curl bzip2
+           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev libwayland-dev libxkbcommon-dev git curl bzip2
 Poi, da GitHub:
       git clone -b linux https://github.com/maxim-cognigni/FeliDesk.git && cd FeliDesk
       sh scripts/fetch-deps.sh

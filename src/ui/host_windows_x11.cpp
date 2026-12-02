@@ -16,6 +16,7 @@
 #include "ui/session_window.h"  // the colours of the two pointers
 #include "ui/snap.h"
 #include "ui/strings.h"
+#include "wayland/wayland_display.h"
 #include "x11/input_watch.h"
 
 #include <X11/Xlib.h>  // for the size of the screen (last: its macros)
@@ -247,7 +248,7 @@ void IndicatorWindow::open() {
 // On the controlled screen: the name of whoever uses the pointer, beside it once it rests, and the other
 // one's arrow, with their name, where they left theirs.
 void IndicatorWindow::updateMarks() {
-    if (!confined_ || !session_->controlling()) {
+    if (!confined_ || !session_->controlling() || wayland::wanted()) {
         viewerMark_.conceal();
         ownerMark_.conceal();
         return;
@@ -415,7 +416,7 @@ void IndicatorWindow::draw(Ui& ui) {
                : who + tr(L" sta guardando questo PC", L" is viewing this PC"),
            {in.x, bar.y + 12, in.w, 20}, {13.5f, Weight::Medium});
     c.text(formatId(s.peerId) + L"  ·  " +
-               formatDuration(s.activeSinceMs ? (steadyMs() - s.activeSinceMs) / 1000 : 0) + L"  ·  Ctrl+Alt+F12",
+               formatDuration(s.activeSinceMs ? (steadyMs() - s.activeSinceMs) / 1000 : 0) + (stopKeyHeld() ? tr(L"  ·  Ctrl+Alt+Fine", L"  ·  Ctrl+Alt+End") : std::wstring()),
            {in.x, bar.y + 33, in.w, 18}, {11.5f, Weight::Light, kTextDim});
 
     grip(ui, gripX, bar.cy());

@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
         while (std::chrono::steady_clock::now() < end) {
             while (XPending(x)) {
                 XEvent e;
-                XNextEvent(x, &e);
+                XNextEvent(x, &e); if (e.type == MappingNotify) XRefreshKeyboardMapping(&e.xmapping);
                 if (e.type == ButtonPress) {
                     std::printf("button %u at %d,%d\n", e.xbutton.button, e.xbutton.x, e.xbutton.y);
                     XSetInputFocus(x, w, RevertToParent, CurrentTime);  // a clicked window gets the keys, as on a desktop

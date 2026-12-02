@@ -475,9 +475,23 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "key" && argc >= 3) {
-        const KeySym sym = XStringToKeysym(argv[2]);
+        // "ctrl+alt+End" holds the two while the key is pressed
+        std::string name = argv[2];
+        const bool chord = name.rfind("ctrl+alt+", 0) == 0;
+        if (chord) name = name.substr(9);
+        const KeySym sym = XStringToKeysym(name.c_str());
         if (sym == NoSymbol) return 2;
+        const KeyCode ctrl = XKeysymToKeycode(gDisplay, XK_Control_L), alt = XKeysymToKeycode(gDisplay, XK_Alt_L);
+        if (chord) {
+            XTestFakeKeyEvent(gDisplay, ctrl, True, 0);
+            XTestFakeKeyEvent(gDisplay, alt, True, 0);
+        }
         tap(sym);
+        if (chord) {
+            XTestFakeKeyEvent(gDisplay, alt, False, 0);
+            XTestFakeKeyEvent(gDisplay, ctrl, False, 0);
+            XFlush(gDisplay);
+        }
         return 0;
     }
     std::fputs("comando sconosciuto\n", stderr);

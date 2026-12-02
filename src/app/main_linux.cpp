@@ -2,6 +2,7 @@
 // command it works in the terminal, with a window only for the screen of the other computer:
 //
 //   felidesk                 the window of the program (--minimized: without showing it; --data DIR)
+//   felidesk stop            ends the session on this computer (for a key of the desktop, on Wayland)
 //   felidesk host            shares this screen; asks in the terminal before letting anybody in
 //   felidesk view ID         shows the screen of another computer in a window and sends mouse and keys
 //   felidesk config ...      server and name
@@ -30,6 +31,7 @@
 #include "session/engine.h"
 #include "version.h"
 #include "video/cpu_image.h"
+#include "wayland/wayland_display.h"
 #include "x11/x11_display.h"
 #ifdef FD_WITH_GUI
 #include <clocale>
@@ -215,7 +217,7 @@ int runHost(Engine& engine) {
     std::printf("  ID:      %s\n  Codice:  %s\n", spaced(engine.myId()).c_str(), engine.temporaryCode().c_str());
     std::printf("  Nome:    %s\n", engine.config().settings().deviceName.c_str());
     std::printf("Chi si collega deve scrivere l'ID; qui compare la richiesta. Ctrl+C per uscire.\n\n");
-    if (x11::underWayland())
+    if (x11::underWayland() && !wayland::controlSupported())
         std::puts("ATTENZIONE: questa e' una sessione Wayland. Lo schermo non si puo' catturare ne' comandare:\n"
                   "per farti controllare accedi con una sessione X11 (Xorg).\n");
     auto lastStatus = net::ServerStatus::NotConfigured;
@@ -688,6 +690,16 @@ static int runWindow(int argc, char** argv) {
 #endif
 
 int main(int argc, char** argv) {
+#ifdef FD_WITH_GUI
+    // "felidesk stop [--data DIR]": ends the session on this computer, to be given to a key of the desktop
+    if (argc >= 2 && std::string(argv[1]) == "stop") {
+        const fs::path data = argc >= 4 && std::string(argv[2]) == "--data" ? fs::path(argv[3])
+                                                                            : xdgDir("XDG_CONFIG_HOME", ".config") / "FeliDesk";
+        if (ui::stopRunningSession(data)) return 0;
+        std::fputs("FeliDesk non e' aperto.\n", stderr);
+        return 1;
+    }
+#endif
     x11::initThreads();  // before anything else of Xlib, with the handler of what the X server refuses
 #ifdef FD_WITH_GUI
     if (wantsWindow(argc, argv)) return runWindow(argc, argv);

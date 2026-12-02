@@ -134,7 +134,7 @@ void HostPipeline::run() {
         width = w;
         height = h;
         keyRequested_ = true;
-        FD_INFO("encoding {}x{}@{} with {} (capture: X11)", w, h, fps, encoder->name());
+        FD_INFO("encoding {}x{}@{} with {} (capture: {})", w, h, fps, encoder->name(), display ? display->captureName() : "?");
     };
 
     while (!stop_) {
@@ -308,7 +308,7 @@ void HostPipeline::run() {
             }
             if (ms - statStart >= 1000 && encoder) {
                 std::lock_guard lock(mutex_);
-                stats_ = {encoder->name(), "X11", false, width, height, fps, bitrate / 1000, encodeMs,
+                stats_ = {encoder->name(), display ? display->captureName() : "?", false, width, height, fps, bitrate / 1000, encodeMs,
                           statFrames * 1000.0 / (ms - statStart)};
                 statStart = ms;
                 statFrames = 0;

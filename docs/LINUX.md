@@ -159,6 +159,22 @@ compilatore: per eseguirlo serve un Linux (macchina, WSL, sessione cloud).
   versi, un file con spazi e accenti e una cartella dal visualizzatore, indirizzi di altri computer rifiutati.
   Non provato con Nautilus, Dolphin o Thunar veri; liste più lunghe di 1 MB o inviate a pezzi non si accettano.
 
+## Wayland (niri, Sway, Hyprland), 2 dicembre 2026
+- `wayland/wayland_display.cpp` dà la stessa interfaccia di `x11::Display`: cattura con wlr-screencopy (memoria
+  condivisa, puntatore nell'immagine), mouse con wlr-virtual-pointer (uno per uscita), tastiera con
+  virtual-keyboard e la mappa della sessione; per un carattere che la tastiera non ha, per un istante una
+  mappa con quel solo tasto. Si usa quando c'è `WAYLAND_DISPLAY` e il server X è XWayland (o con
+  `FELIDESK_BACKEND=wayland`). Le descrizioni dei protocolli sono in `protocols/` (licenza MIT).
+- `scripts/try-wayland.sh`, 6 controlli, su Sway senza monitor con un terminale `foot` che registra quello che
+  riceve: colore dello schermo, clic a colonna 54 riga 14 (attese 53 e 13), tasti «a€a», cattura «Wayland».
+- Non provato su niri e Hyprland veri, con più uscite, uscite ruotate o scalate.
+- Sicurezza: su Wayland non si distinguono i dispositivi; durante il controllo remoto è «remoto» ciò che
+  accade entro 600 ms da un'iniezione. `felidesk stop` interrompe la sessione.
+- **Chiusura all'avvio sui desktop veri** (segnalata da un utente su niri, riprodotta con `guicheck wm`): il
+  focus era chiesto a una finestra non ancora mostrata (BadMatch) e il gestore d'errori di Xlib chiudeva il
+  programma. Corretto; `try-gui.sh` gira anche con un gestore di finestre di prova (`FD_WM=1`).
+- La scorciatoia `Ctrl+Alt+F12` mostrata sull'isola non esisteva su Linux; ora c'è `Ctrl+Alt+Fine` (X11).
+
 ## Non provato
 - Il relè (STUN/TURN) su Linux e il collegamento tra due PC attraverso il server da Internet.
 - Le prove complete di Windows (`felidesk_tests`) non sono portate: su Linux girano le prove di
@@ -174,10 +190,8 @@ compilatore: per eseguirlo serve un Linux (macchina, WSL, sessione cloud).
   computer stesso va rivista.
 
 ## Da fare per il programma completo
-- Farsi controllare su Wayland: portale ScreenCast + PipeWire per la cattura, portale RemoteDesktop (con
-  libei) per i comandi. Il desktop chiede il consenso all'utente (la versione 4 del portale permette di
-  ricordarlo, utile all'accesso non presidiato); wlroots (Sway, Hyprland) non ha il portale RemoteDesktop.
-  Serve un desktop Wayland vero (GNOME o KDE) per provarlo.
+- Farsi controllare su GNOME e KDE in Wayland: portale ScreenCast + PipeWire per la cattura, portale
+  RemoteDesktop (con libei) per i comandi; il desktop chiede il consenso all'utente.
 - Codifica H.264 con la scheda video (VA-API) al posto di OpenH264 in software.
 - Pacchetti (.deb, AppImage) e aggiornamento automatico; il binario attuale richiede glibc 2.43.
 - Segreti nel portachiavi (libsecret) al posto del file `seal.key`.

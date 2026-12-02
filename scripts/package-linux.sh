@@ -34,7 +34,7 @@ strip --strip-unneeded "$STAGE/felidesk" "$STAGE/FeliDeskServer" 2>/dev/null || 
 # the sources: everything needed to build, without the folders of the builds and of the downloads
 tar -C "$ROOT" --exclude='./build' --exclude='./dist' --exclude='.git' --exclude='third_party/downloads' --exclude='third_party/libdatachannel/examples' \
     --exclude='./references' --exclude='./installer' \
-    -czf "$OUT/FeliDesk-Linux-sorgenti-$VERSION.tar.gz" CMakeLists.txt LICENSE README.md cmake docs licenses patches resources scripts server src tests \
+    -czf "$OUT/FeliDesk-Linux-sorgenti-$VERSION.tar.gz" CMakeLists.txt LICENSE README.md cmake docs licenses patches protocols resources scripts server src tests \
     third_party tools
 
 ( cd "$OUT" && tar -czf "$NAME.tar.gz" "$NAME" )

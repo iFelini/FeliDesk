@@ -24,6 +24,7 @@
 #include "ui/strings.h"
 #include "ui/tray_linux.h"
 #include "ui/uiclipboard.h"
+#include "wayland/wayland_display.h"
 #include "version.h"
 
 extern char** environ;
@@ -62,16 +63,13 @@ bool fillAddress(const std::string& path, sockaddr_un& address) {
 }
 
 // True if another program already runs here: it has been asked to show its window (unless `quiet`)
-bool askRunningInstance(const std::string& path, bool quiet) {
+bool askRunningInstance(const std::string& path, bool quiet, const char* request = "show\n") {
     sockaddr_un address;
     if (!fillAddress(path, address)) return false;
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
     const bool connected = ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
-    if (connected && !quiet) {
-        const char word[] = "show\n";
-        (void)!::write(fd, word, sizeof(word) - 1);
-    }
+    if (connected && !quiet) (void)!::write(fd, request, std::strlen(request));
     ::close(fd);
     return connected;
 }
@@ -106,6 +104,10 @@ void uiSetClipboardText(std::wstring_view text) {
         data.text = narrow(text);
         gClip->apply(std::move(data));
     }
+}
+
+bool stopRunningSession(const fs::path& dataDirectory) {
+    return askRunningInstance(socketPath(dataDirectory), false, "stop\n");
 }
 
 App& App::get() {
@@ -171,8 +173,13 @@ int App::run(const AppOptions& options) {
                 if (client < 0) continue;
                 char word[8] = {};
                 pollfd c{client, POLLIN, 0};
-                if (::poll(&c, 1, 500) > 0 && ::read(client, word, sizeof(word) - 1) > 0 && std::strncmp(word, "show", 4) == 0)
-                    post([this] { showMain(); });
+                if (::poll(&c, 1, 500) > 0 && ::read(client, word, sizeof(word) - 1) > 0) {
+                    if (std::strncmp(word, "show", 4) == 0) post([this] { showMain(); });
+                    if (std::strncmp(word, "stop", 4) == 0)
+                        post([this] {
+                            if (auto h = engine_->hostSession()) h->disconnect();
+                        });
+                }
                 ::close(client);
             }
         });
@@ -252,6 +259,11 @@ void App::sync() {
         closing_.push_back(std::move(indicator_));
         closing_.back()->hide();
     }
+    // the key that ends the session from anywhere, while somebody is connected
+    if (host && state == HostState::Active && !wayland::wanted())
+        holdStopKey(true, [host] { host->disconnect(); });
+    else
+        holdStopKey(false);
     if (request_) request_->invalidate();
     for (auto& [_, w] : sessions_) w->refresh();
     if (main_ && main_->visible()) main_->refresh();

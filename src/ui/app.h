@@ -35,6 +35,8 @@ struct AppOptions {
 
 #ifndef _WIN32
 class Tray;
+// Asks the program running with this data folder to end the session on this computer; false if none runs.
+bool stopRunningSession(const fs::path& dataDirectory);
 #endif
 
 #ifdef _WIN32

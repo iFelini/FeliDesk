@@ -232,6 +232,28 @@ if(X11LIBS_FOUND)
     target_sources(fd_core PRIVATE src/input/injector_x11.cpp src/input/remote_guard_x11.cpp src/input/remote_guard.cpp
       src/input/clipboard_x11.cpp src/input/keyboard_linux.cpp src/audio/apps_linux.cpp src/audio/mix.cpp
       src/session/engine.cpp src/session/session.cpp src/session/host_session.cpp src/session/viewer_session.cpp)
+    # being controlled on the Wayland desktops that offer it (niri, Sway, Hyprland): their protocols for taking the
+    # picture of the screen and for a mouse and a keyboard, whose descriptions are in protocols/
+    pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client xkbcommon)
+    find_program(WAYLAND_SCANNER wayland-scanner)
+    target_sources(fd_core PRIVATE src/wayland/wayland_display.cpp)
+    if(WAYLAND_FOUND AND WAYLAND_SCANNER)
+      set(FD_PROTOCOLS ${CMAKE_BINARY_DIR}/wayland-protocols)
+      file(MAKE_DIRECTORY ${FD_PROTOCOLS})
+      foreach(protocol wlr-screencopy-unstable-v1 wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1)
+        set(xml ${CMAKE_SOURCE_DIR}/protocols/${protocol}.xml)
+        add_custom_command(OUTPUT ${FD_PROTOCOLS}/${protocol}-client.h ${FD_PROTOCOLS}/${protocol}-code.c
+          COMMAND ${WAYLAND_SCANNER} client-header ${xml} ${FD_PROTOCOLS}/${protocol}-client.h
+          COMMAND ${WAYLAND_SCANNER} private-code ${xml} ${FD_PROTOCOLS}/${protocol}-code.c
+          DEPENDS ${xml} VERBATIM)
+        target_sources(fd_core PRIVATE ${FD_PROTOCOLS}/${protocol}-code.c ${FD_PROTOCOLS}/${protocol}-client.h)
+      endforeach()
+      target_include_directories(fd_core PRIVATE ${FD_PROTOCOLS})
+      target_compile_definitions(fd_core PRIVATE FD_WITH_WAYLAND=1)
+      target_link_libraries(fd_core PUBLIC PkgConfig::WAYLAND)
+    else()
+      message(STATUS "Wayland libraries not found: being controlled works on X11 only")
+    endif()
     pkg_check_modules(PULSE QUIET IMPORTED_TARGET libpulse-simple)
     if(PULSE_FOUND)
       target_sources(fd_core PRIVATE src/audio/audio_pulse.cpp)

@@ -1,3 +1,4 @@
+#include "wayland/wayland_display.h"
 #include "x11/x11_display.h"
 
 #include <X11/Xatom.h>
@@ -89,6 +90,8 @@ struct Display::Shm {
 
 std::unique_ptr<Display> Display::open(const char* name) {
     initThreadsOnce();
+    if (!name && wayland::wanted())
+        if (auto compositor = wayland::openDisplay()) return compositor;
     std::unique_ptr<Display> d(new Display());
     if (!d->setup(name)) return nullptr;
     return d;
@@ -118,7 +121,10 @@ bool Display::setup(const char* name) {
     return true;
 }
 
+Display::Display() = default;
+
 Display::~Display() {
+    if (!display_) return;  // a screen reached another way: it looked after itself
     releaseAll();
     if (image_ && image_->image) {
         XShmDetach(dpy(display_), &image_->info);

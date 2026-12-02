@@ -2,6 +2,7 @@
 // immediate mode UI, which marks what comes from a remote operator (see remote_policy.h).
 #pragma once
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -161,6 +162,10 @@ private:
 // Handles what happened to every window since the last call, for at most `timeoutMs` when nothing
 // did, and paints the windows that need it. False once no window is left.
 bool processWindowEvents(int timeoutMs);
+// Ctrl+Alt+End from anywhere on the screen, asked of the X server while `wanted`: what ends a session at once.
+// (Not Ctrl+Alt+F12 as on Windows: on Linux Ctrl+Alt with a function key changes virtual console.) False if it cannot be had (another program holds it; Wayland gives no such thing to a program).
+bool holdStopKey(bool wanted, std::function<void()> pressed = {});
+bool stopKeyHeld();
 // Makes processWindowEvents return at once (from any thread): something happened that it should look at.
 void wakeWindowEvents();
 // The pointer shape of the window being drawn.

@@ -49,6 +49,7 @@ run try-linux     sh "$(dirname "$0")/try-linux.sh" "$BIN/felidesk" "$BIN/felide
 [ -x "$BIN/felidesk_guicheck" ] && run try-gui env FD_SINKS="${SINKS:-}" sh "$(dirname "$0")/try-gui.sh" "$BIN"
 [ -x "$BIN/felidesk_guicheck" ] && run try-gui-wm env FD_WM=1 sh "$(dirname "$0")/try-gui.sh" "$BIN"
 [ -n "${SINKS:-}" ] && pkill -f "pulseaudio.*felidesk-pa" 2>/dev/null
+run try-wayland   sh "$(dirname "$0")/try-wayland.sh" "$BIN"
 if [ -x "$BIN/felidesk_traycheck" ] && command -v dbus-run-session >/dev/null 2>&1; then
   Xvfb :76 -screen 0 1280x800x24 -nolisten tcp > /tmp/xvfb-tray.log 2>&1 &
   TPID=$!

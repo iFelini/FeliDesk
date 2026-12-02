@@ -203,7 +203,11 @@ shot :78 gui-6b-dropped
 # --- the person at the controlled computer ends the session with the button of the indicator
 DISPLAY=:77 "$G" click 737 40   # chat closed again
 sleep 1
-DISPLAY=:77 "$G" click 913 40   # Disconnect
+if [ -n "${FD_WM:-}" ]; then
+  DISPLAY=:77 "$G" key ctrl+alt+End   # the keys that end a session from anywhere
+else
+  DISPLAY=:77 "$G" click 913 40       # Disconnect
+fi
 GONE=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   DISPLAY=:77 "$G" windows | grep -q "Remote session active" || { GONE=1; break; }

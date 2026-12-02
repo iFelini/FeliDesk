@@ -16,6 +16,7 @@
 #include "video/decoder.h"
 #include "video/encoder.h"
 #else
+#include "wayland/wayland_display.h"
 #include "x11/x11_display.h"
 #endif
 
@@ -672,7 +673,7 @@ void MainWindow::thisComputer(Ui& ui, const Rect& r) {
     Color footerColor = kTextDim;
     bool wayland = false;
 #ifndef _WIN32
-    wayland = x11::underWayland();
+    wayland = x11::underWayland() && !fd::wayland::controlSupported();
 #endif
     if (wayland) {
         footer = tr(L"Wayland: per farti controllare serve una sessione X11.",

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -40,6 +41,8 @@ struct Global {
     Atom wmDelete = 0, netWmName = 0, utf8 = 0, wmState = 0, maxV = 0, maxH = 0, above = 0, motif = 0, moveResize = 0,
          windowType = 0, utility = 0, normalType = 0, netActive = 0, skipTaskbar = 0, wmIcon = 0;
     Cursor cursors[7] = {};
+    bool stopHeld = false;
+    std::function<void()> stopPressed;
     std::map<int, Cursor> made;  // shapes made from pictures, by their number (from 100)
     int nextShape = 100;
     std::map<unsigned long, Window*> windows;
@@ -881,6 +884,43 @@ struct WindowEvents {
     static void dispatch(Window* w, void* e) { w->onEvent(e); }
 };
 
+namespace {
+std::atomic<bool> gRefused{false};
+int noteRefusal(::Display*, XErrorEvent*) {
+    gRefused = true;
+    return 0;
+}
+}  // namespace
+
+bool holdStopKey(bool wanted, std::function<void()> pressed) {
+    Global& g = G();
+    if (!g.dpy) return false;
+    if (wanted) g.stopPressed = std::move(pressed);
+    if (wanted == g.stopHeld) return g.stopHeld;
+    const KeyCode code = XKeysymToKeycode(g.dpy, XK_End);
+    if (!code) return false;
+    // with Caps Lock or Num Lock on as well
+    const unsigned extra[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
+    if (wanted) {
+        XSync(g.dpy, False);
+        gRefused = false;
+        auto* previous = XSetErrorHandler(noteRefusal);
+        for (unsigned e : extra) XGrabKey(g.dpy, code, ControlMask | Mod1Mask | e, g.root, False, GrabModeAsync, GrabModeAsync);
+        XSync(g.dpy, False);
+        XSetErrorHandler(previous);
+        g.stopHeld = !gRefused;
+        if (!g.stopHeld) FD_WARN("Ctrl+Alt+End cannot be taken: another program holds it");
+    } else {
+        for (unsigned e : extra) XUngrabKey(g.dpy, code, ControlMask | Mod1Mask | e, g.root);
+        g.stopHeld = false;
+        g.stopPressed = {};
+    }
+    XFlush(g.dpy);
+    return g.stopHeld;
+}
+
+bool stopKeyHeld() { return G().stopHeld; }
+
 void wakeWindowEvents() {
     Global& g = G();
     if (g.wake[1] >= 0) {
@@ -914,6 +954,10 @@ bool processWindowEvents(int timeoutMs) {
         XNextEvent(g.dpy, &e);
         if (e.type == MappingNotify) {
             XRefreshKeyboardMapping(&e.xmapping);
+            continue;
+        }
+        if (e.type == KeyPress && e.xkey.window == g.root && g.stopHeld && XLookupKeysym(&e.xkey, 0) == XK_End) {
+            if (auto pressed = g.stopPressed) pressed();
             continue;
         }
         if (XFilterEvent(&e, None)) continue;
