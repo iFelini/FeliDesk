@@ -146,8 +146,11 @@ RICOMPILARE (serve cmake, ninja, gcc o clang, e le librerie di sviluppo)
 ------------------------------------------------------------------------
 Debian/Ubuntu:
       sudo apt install build-essential cmake ninja-build pkg-config libx11-dev libxtst-dev libxfixes-dev \
-           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev
-Poi:
+           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev git curl bzip2
+Poi, da GitHub:
+      git clone -b linux https://github.com/maxim-cognigni/FeliDesk.git && cd FeliDesk
+      sh scripts/fetch-deps.sh
+oppure dall'archivio dei sorgenti, che ha gia' tutto:
       mkdir sorgenti && tar -xzf FeliDesk-Linux-sorgenti-*.tar.gz -C sorgenti && cd sorgenti
       cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       cmake --build build

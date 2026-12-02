@@ -7,6 +7,8 @@ Questo documento dice cosa è fatto, cosa è provato e cosa manca.
 
 ## Compilare su Linux
 ```sh
+git clone -b linux https://github.com/maxim-cognigni/FeliDesk.git && cd FeliDesk
+sh scripts/fetch-deps.sh                # librerie esterne a versioni fissate (git, curl, tar, bzip2)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 sh scripts/test-linux.sh build/bin      # tutte le prove (serve Xvfb; PulseAudio per quella dell'audio)
 sh scripts/package-linux.sh             # cartella e archivio in dist/
