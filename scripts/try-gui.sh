@@ -24,6 +24,12 @@ export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8   # the texts the clicks below are me
 Xvfb :77 -screen 0 1280x800x24 -nolisten tcp > "$WORK/xvfb77.log" 2>&1 & PIDS="$PIDS $!"
 Xvfb :78 -screen 0 1280x800x24 -nolisten tcp > "$WORK/xvfb78.log" 2>&1 & PIDS="$PIDS $!"
 sleep 2
+# FD_WM=1: a window manager on both screens, as on a desktop (windows are shown a moment after they ask)
+if [ -n "${FD_WM:-}" ]; then
+  DISPLAY=:77 "$G" wm 200 > "$WORK/wm77.log" 2>&1 & PIDS="$PIDS $!"
+  DISPLAY=:78 "$G" wm 200 > "$WORK/wm78.log" 2>&1 & PIDS="$PIDS $!"
+  sleep 0.5
+fi
 DISPLAY=:77 "$XPROBE" paint 2060C0 120 > "$WORK/host-screen.log" 2>&1 & PIDS="$PIDS $!"
 
 "$FELIDESK" server --data "$WORK/server" --port $PORT > "$WORK/server.log" 2>&1 & PIDS="$PIDS $!"

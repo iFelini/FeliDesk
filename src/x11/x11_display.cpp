@@ -11,6 +11,7 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
@@ -23,10 +24,27 @@ namespace {
 
 int ignoreErrors(::Display*, XErrorEvent*) { return 0; }
 
+// What the X server refuses (a window gone meanwhile, a request the desktop was not ready for) is noted
+// and the program goes on: left to itself, Xlib would end the program from wherever it stood.
+int noteError(::Display* d, XErrorEvent* e) {
+    static std::atomic<int> noted{0};
+    if (++noted <= 30) {
+        char text[128] = {};
+        XGetErrorText(d, e->error_code, text, sizeof text);
+        FD_WARN("the X server refused a request: {} (request {}.{})", text, static_cast<int>(e->request_code),
+                static_cast<int>(e->minor_code));
+    }
+    return 0;
+}
+
 // One connection per process may ask Xlib to make it safe for several threads, and it must be
-// asked before any other call.
+// asked before any other call. The handler of errors is set with it, for every connection.
 void initThreadsOnce() {
-    static const Status ok = XInitThreads();
+    static const Status ok = [] {
+        const Status status = XInitThreads();
+        XSetErrorHandler(noteError);
+        return status;
+    }();
     (void)ok;
 }
 

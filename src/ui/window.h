@@ -144,6 +144,7 @@ private:
     struct X;
     std::unique_ptr<X> x_;
     void onEvent(void* xevent);
+    void focusIfShown();
     bool onDrag(void* xevent);  // the messages of dragging and dropping (XDND)
     unsigned long dragSource_ = 0;  // the window files are being dragged from
     bool dragHasFiles_ = false, dropPending_ = false;

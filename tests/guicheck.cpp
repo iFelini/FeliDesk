@@ -12,13 +12,19 @@
 //   guicheck count TITLE R G B TOL     how many pixels of the window are that colour (each channel within TOL)
 //   guicheck drop TITLE FILE...        drags files onto the window, as a file manager does (XDND); an
 //                                      argument "uri:..." is offered as it is. Prints "taken" or "refused"
+//   guicheck wm SECONDS                plays a window manager like those of the desktops for that long: it
+//                                      puts every window in a frame, shows it a moment later, obeys the size
+//                                      limits a window declares and gives it the focus. Without it an X server
+//                                      of the tests shows windows at once, which no desktop does.
 //   guicheck windows                   lists the windows of the screen: "ID WxH+X+Y TITLE"
 #include <cairo.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -218,6 +224,120 @@ int drop(::Window target, const std::vector<std::string>& items) {
     std::puts("no answer");
     return 1;
 }
+
+bool gOtherManager = false;
+int managerErrors(::Display*, XErrorEvent* e) {
+    if (e->error_code == BadAccess) gOtherManager = true;
+    return 0;
+}
+
+int manage(int seconds) {
+    XSetErrorHandler(managerErrors);
+    const ::Window root = DefaultRootWindow(gDisplay);
+    XSelectInput(gDisplay, root, SubstructureRedirectMask | SubstructureNotifyMask);
+    XSync(gDisplay, False);
+    if (gOtherManager) {
+        std::fputs("another window manager is running\n", stderr);
+        return 1;
+    }
+    const Atom activate = XInternAtom(gDisplay, "_NET_ACTIVE_WINDOW", False);
+    struct Client {
+        ::Window frame = 0;
+        int stage = 0;  // 0 asked to be shown, 1 in its frame (not visible yet), 2 visible
+        std::chrono::steady_clock::time_point when;
+    };
+    std::map<::Window, Client> clients;
+    auto limit = [&](::Window w, int& width, int& height) {
+        XSizeHints hints{};
+        long supplied = 0;
+        if (!XGetWMNormalHints(gDisplay, w, &hints, &supplied)) return;
+        if (hints.flags & PMaxSize) width = std::min(width, hints.max_width), height = std::min(height, hints.max_height);
+        if (hints.flags & PMinSize) width = std::max(width, hints.min_width), height = std::max(height, hints.min_height);
+    };
+    auto focus = [&](::Window w) {
+        XWMHints* hints = XGetWMHints(gDisplay, w);
+        const bool wanted = !hints || !(hints->flags & InputHint) || hints->input;
+        if (hints) XFree(hints);
+        if (wanted) XSetInputFocus(gDisplay, w, RevertToPointerRoot, CurrentTime);
+    };
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    std::puts("window manager ready");
+    std::fflush(stdout);
+    while (std::chrono::steady_clock::now() < end) {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto& [w, c] : clients) {
+            if (c.stage == 2 || now < c.when) continue;
+            if (c.stage == 0) {
+                const Geometry g = geometryOf(w);
+                XSetWindowAttributes a{};
+                a.override_redirect = True;
+                c.frame = XCreateWindow(gDisplay, root, g.x, g.y, std::max(1u, g.w), std::max(1u, g.h), 0, CopyFromParent, InputOutput,
+                                        CopyFromParent, CWOverrideRedirect, &a);
+                XSelectInput(gDisplay, c.frame, SubstructureRedirectMask | SubstructureNotifyMask);
+                XReparentWindow(gDisplay, w, c.frame, 0, 0);
+                XMapWindow(gDisplay, w);  // mapped, but not visible until its frame is
+                c.stage = 1;
+                c.when = now + std::chrono::milliseconds(120);
+            } else {
+                XMapRaised(gDisplay, c.frame);
+                focus(w);
+                c.stage = 2;
+            }
+            XFlush(gDisplay);
+        }
+        if (!XPending(gDisplay)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        XEvent e;
+        XNextEvent(gDisplay, &e);
+        if (e.type == MapRequest) {
+            const ::Window w = e.xmaprequest.window;
+            auto it = clients.find(w);
+            if (it == clients.end()) clients[w] = {0, 0, now + std::chrono::milliseconds(150)};
+        } else if (e.type == ConfigureRequest) {
+            const XConfigureRequestEvent& r = e.xconfigurerequest;
+            XWindowChanges change{r.x, r.y, r.width, r.height, r.border_width, r.above, r.detail};
+            const Geometry g = geometryOf(r.window);
+            int width = (r.value_mask & CWWidth) ? r.width : static_cast<int>(g.w);
+            int height = (r.value_mask & CWHeight) ? r.height : static_cast<int>(g.h);
+            limit(r.window, width, height);
+            change.width = width;
+            change.height = height;
+            auto it = clients.find(r.window);
+            if (it != clients.end() && it->second.frame) {
+                if (r.value_mask & (CWX | CWY))
+                    XMoveWindow(gDisplay, it->second.frame, (r.value_mask & CWX) ? r.x : g.x, (r.value_mask & CWY) ? r.y : g.y);
+                XResizeWindow(gDisplay, it->second.frame, static_cast<unsigned>(std::max(1, width)), static_cast<unsigned>(std::max(1, height)));
+                XResizeWindow(gDisplay, r.window, static_cast<unsigned>(std::max(1, width)), static_cast<unsigned>(std::max(1, height)));
+                if (r.value_mask & CWStackMode) XRaiseWindow(gDisplay, it->second.frame);
+            } else {
+                XConfigureWindow(gDisplay, r.window, static_cast<unsigned>(r.value_mask), &change);
+            }
+        } else if (e.type == ClientMessage && e.xclient.message_type == activate) {
+            auto it = clients.find(e.xclient.window);
+            if (it != clients.end() && it->second.stage == 2) {
+                XRaiseWindow(gDisplay, it->second.frame);
+                focus(it->first);
+            }
+        } else if ((e.type == UnmapNotify && clients.count(e.xunmap.window) && e.xunmap.event == clients[e.xunmap.window].frame &&
+                    clients[e.xunmap.window].stage == 2) ||
+                   (e.type == DestroyNotify && clients.count(e.xdestroywindow.window))) {
+            const ::Window w = e.type == UnmapNotify ? e.xunmap.window : e.xdestroywindow.window;
+            const Client c = clients[w];
+            clients.erase(w);
+            if (c.frame) {
+                if (e.type == UnmapNotify) {  // hidden: given back to the screen, as managers do
+                    const Geometry g = geometryOf(c.frame);
+                    XReparentWindow(gDisplay, w, root, g.x, g.y);
+                }
+                XDestroyWindow(gDisplay, c.frame);
+            }
+        }
+        XFlush(gDisplay);
+    }
+    return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -252,6 +372,7 @@ int main(int argc, char** argv) {
         }
         return drop(w, std::vector<std::string>(argv + 3, argv + argc));
     }
+    if (cmd == "wm" && argc >= 3) return manage(std::atoi(argv[2]));
     if (cmd == "windows") {
         std::vector<::Window> all;
         walk(DefaultRootWindow(gDisplay), all);

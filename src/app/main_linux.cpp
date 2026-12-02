@@ -688,6 +688,7 @@ static int runWindow(int argc, char** argv) {
 #endif
 
 int main(int argc, char** argv) {
+    x11::initThreads();  // before anything else of Xlib, with the handler of what the X server refuses
 #ifdef FD_WITH_GUI
     if (wantsWindow(argc, argv)) return runWindow(argc, argv);
 #endif

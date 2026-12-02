@@ -43,7 +43,10 @@ int main(int argc, char** argv) {
             while (XPending(x)) {
                 XEvent e;
                 XNextEvent(x, &e);
-                if (e.type == ButtonPress) std::printf("button %u at %d,%d\n", e.xbutton.button, e.xbutton.x, e.xbutton.y);
+                if (e.type == ButtonPress) {
+                    std::printf("button %u at %d,%d\n", e.xbutton.button, e.xbutton.x, e.xbutton.y);
+                    XSetInputFocus(x, w, RevertToParent, CurrentTime);  // a clicked window gets the keys, as on a desktop
+                }
                 if (e.type == KeyPress) {
                     char buf[8];
                     KeySym s = NoSymbol;

@@ -16,6 +16,7 @@
 #include "input/remote_guard.h"
 #include "ui/window.h"
 #include "ui/x11_present.h"
+#include "x11/x11_display.h"
 
 // Xlib last: its macros (None, Bool, Status ...) must not reach the headers above
 #include <X11/XKBlib.h>
@@ -56,6 +57,7 @@ Window* gDrawing = nullptr;  // the window whose frame is being drawn
 ::Display* openDisplay() {
     Global& g = G();
     if (g.dpy) return g.dpy;
+    x11::initThreads();  // before anything else of Xlib, with the handler of errors
     g.dpy = XOpenDisplay(nullptr);
     if (!g.dpy) return nullptr;
     if (::pipe(g.wake) == 0) {
@@ -164,6 +166,8 @@ struct Window::X {
     int lastClickX = -100, lastClickY = -100;
     HCURSOR shape = -1;
     uint64_t nextAnimation = 0;
+    bool focusWanted = false;  // the keyboard is asked for once the window is on the screen
+    XSizeHints sizes{};        // what the desktop is told about the size and the place
 };
 
 bool presentSurface(HWND window, const uint8_t* bgra, int width, int height, int stride) {
@@ -313,7 +317,8 @@ bool Window::create(const WindowOptions& options) {
         sizes.max_width = w;
         sizes.max_height = h;
     }
-    XSetWMNormalHints(d, hwnd_, &sizes);
+    x_->sizes = sizes;
+    XSetWMNormalHints(d, hwnd_, &x_->sizes);
     if (options.customFrame) {
         // no frame of the desktop: the window draws its own title bar (MWM_HINTS_DECORATIONS, none)
         struct { unsigned long flags, functions, decorations; long input; unsigned long status; } motif = {2, 0, 0, 0, 0};
@@ -409,6 +414,11 @@ void Window::cutOutline(const std::vector<POINT>& polygon, const RECT& rounded, 
 
 void Window::moveTo(int x, int y) {
     if (!hwnd_) return;
+    // said to be wanted by the person: desktops that place new windows by themselves then leave it there
+    x_->sizes.flags |= USPosition | PPosition;
+    x_->sizes.x = x;
+    x_->sizes.y = y;
+    XSetWMNormalHints(G().dpy, hwnd_, &x_->sizes);
     XMoveWindow(G().dpy, hwnd_, x, y);
     XFlush(G().dpy);
 }
@@ -441,8 +451,20 @@ void Window::bringToFront() {
     Global& g = G();
     XRaiseWindow(g.dpy, hwnd_);
     sendToRoot(g.netActive, hwnd_, 1, CurrentTime, 0, 0, 0);
-    XSetInputFocus(g.dpy, hwnd_, RevertToParent, CurrentTime);
+    x_->focusWanted = true;
+    focusIfShown();
     XFlush(g.dpy);
+}
+
+// The keyboard can be given only to a window that is on the screen, and a desktop shows a window a moment
+// after the program asks: until then the wish is kept, and granted when the window appears.
+void Window::focusIfShown() {
+    if (!hwnd_ || !x_->focusWanted) return;
+    Global& g = G();
+    XWindowAttributes a{};
+    if (!XGetWindowAttributes(g.dpy, hwnd_, &a) || a.map_state != IsViewable) return;
+    x_->focusWanted = false;
+    XSetInputFocus(g.dpy, hwnd_, RevertToParent, CurrentTime);
 }
 
 void Window::destroy() {
@@ -462,7 +484,15 @@ void Window::destroy() {
 
 void Window::resizeToDips(float width, float height) {
     if (!hwnd_) return;
-    XResizeWindow(G().dpy, hwnd_, static_cast<unsigned>(width * dpiScale()), static_cast<unsigned>(height * dpiScale()));
+    const int w = static_cast<int>(width * dpiScale()), h = static_cast<int>(height * dpiScale());
+    if (!options_.resizable) {
+        // the limits the desktop was told move with the size, or it would refuse the new one
+        x_->sizes.flags |= PMinSize | PMaxSize;
+        x_->sizes.min_width = x_->sizes.max_width = w;
+        x_->sizes.min_height = x_->sizes.max_height = h;
+        XSetWMNormalHints(G().dpy, hwnd_, &x_->sizes);
+    }
+    XResizeWindow(G().dpy, hwnd_, static_cast<unsigned>(w), static_cast<unsigned>(h));
     XFlush(G().dpy);
 }
 
@@ -738,6 +768,7 @@ void Window::onEvent(void* raw) {
     };
     switch (e.type) {
         case Expose:
+            focusIfShown();
             wanted_ = true;
             break;
         case ConfigureNotify:
@@ -751,7 +782,12 @@ void Window::onEvent(void* raw) {
             break;
         case MapNotify:
             x_->mapped = true;
+            if (x_->focusWanted) sendToRoot(G().netActive, hwnd_, 1, CurrentTime, 0, 0, 0);
+            focusIfShown();
             wanted_ = true;
+            break;
+        case VisibilityNotify:
+            focusIfShown();
             break;
         case UnmapNotify:
             x_->mapped = false;
