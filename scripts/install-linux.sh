@@ -23,7 +23,7 @@ fi
 rm -rf "$DEST"
 mkdir -p "$DEST" "$BINDIR" "$APPS" "$ICONS"
 cp "$HERE/felidesk" "$HERE/FeliDeskServer" "$HERE/LICENSE" "$HERE/LEGGIMI.txt" "$HERE/felidesk.png" "$DEST/"
-cp -r "$HERE/fonts" "$DEST/"
+cp -r "$HERE/fonts" "$HERE/licenses" "$DEST/"
 ln -sf "$DEST/felidesk" "$BINDIR/felidesk"
 cp "$HERE/felidesk.png" "$ICONS/felidesk.png"
 cat > "$APPS/felidesk.desktop" <<EOF

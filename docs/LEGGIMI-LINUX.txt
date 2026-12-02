@@ -31,6 +31,7 @@ COSA C'E' IN QUESTA CARTELLA
 felidesk         il programma
 FeliDeskServer   il server di collegamento da solo (lo stesso del programma per Windows)
 fonts/           i caratteri del programma (devono stare accanto a felidesk)
+licenses/        le licenze delle librerie incluse
 install.sh       lo installa per il tuo utente: menu delle applicazioni e comando "felidesk"
 prove/           le prove automatiche (non servono per usarlo)
 LEGGIMI.txt, LICENSE, felidesk.png
