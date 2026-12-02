@@ -1,5 +1,5 @@
-// Cryptographic primitives. Hashing, signatures and secret storage use Windows CNG/DPAPI;
-// the password-authenticated key exchange (EC J-PAKE) uses Mbed TLS.
+// Cryptographic primitives. On Windows hashing, signatures and secret storage use CNG/DPAPI; on
+// Linux everything uses Mbed TLS, as does the password-authenticated key exchange (EC J-PAKE).
 #pragma once
 #include <array>
 #include <memory>
@@ -43,15 +43,17 @@ bool constantTimeEqual(const void* a, const void* b, size_t size);
 // The same for two texts: how long the comparison takes says nothing about where they differ.
 bool sameSecret(std::string_view a, std::string_view b);
 
-std::optional<Bytes> dpapiProtect(const Bytes& plain);
-std::optional<Bytes> dpapiUnprotect(const Bytes& blob);
+// Seals a secret so that it can be stored on disk: with the Windows account (DPAPI) on Windows, with
+// a key file only the owner can read on Linux. Nothing comes back for a blob from another user or PC.
+std::optional<Bytes> sealSecret(const Bytes& plain);
+std::optional<Bytes> unsealSecret(const Bytes& blob);
 
 // Long-lived device identity: an ECDSA P-256 key pair.
 class Identity {
 public:
     ~Identity();
     static std::shared_ptr<Identity> generate();
-    // Loads the DPAPI-protected key from `file`, creating it on first run.
+    // Loads the sealed key from `file`, creating it on first run.
     // Throws if the file exists but cannot be decrypted (it is never silently replaced).
     static std::shared_ptr<Identity> loadOrCreate(const fs::path& file);
 

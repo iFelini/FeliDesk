@@ -1,7 +1,10 @@
 // Base class of all FeliDesk windows: DPI handling, custom frame and input delivery to the
 // immediate mode UI, which marks what comes from a remote operator (see remote_policy.h).
 #pragma once
+#include <atomic>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "ui/widgets.h"
 
@@ -20,9 +23,12 @@ struct WindowOptions {
     bool transparent = false;  // no frame and no background: the window draws its own shape
     bool clickThrough = false;    // a mark over the desktop: the mouse goes to what is beneath
     bool outOfCapture = false;    // seen here, absent from the picture sent to others
-    HWND owner = nullptr;
+    HWND owner{};
+    float corner = 0;  // Linux: the radius of the rounded outline cut out of a frameless window (Windows draws its own)
+    bool acceptDrops = false;  // Linux: files may be dragged into it (Windows asks for it on the window)
 };
 
+#ifdef _WIN32
 class Window {
 public:
     Window() : ui_(canvas_) {}
@@ -74,7 +80,97 @@ private:
     bool timer_ = false;
 };
 
-// Native dialogs.
+#else
+class Window {
+public:
+    Window();
+    virtual ~Window();
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
+
+    bool create(const WindowOptions& options);
+    HWND hwnd() const { return hwnd_; }
+    void show(bool activate = true);
+    void hide();
+    bool visible() const;
+    void invalidate();  // any thread
+    void destroy();
+    void bringToFront();
+    void moveTo(int x, int y);               // the position of the window on the screen, in pixels
+    void setFullscreen(bool fullscreen);
+    bool fullscreen() const { return fullscreen_; }
+    void setTitle(const std::wstring& title);
+    void requestAttention();                  // the window asks for the person's eyes
+    // Cuts the window to a polygon and a rounded rectangle (either may be empty), in pixels
+    void cutOutline(const std::vector<POINT>& polygon, const RECT& rounded, int radius);
+
+    // Called by the main loop (ui/window_x11.cpp)
+    void paintIfWanted();
+    bool animating() const { return animating_; }
+
+protected:
+    virtual void draw(Ui& ui) = 0;
+    virtual void onClose() { destroy(); }
+    virtual void onDestroyed() {}
+    // Every event of the X server for this window, before the interface sees it (an XEvent*): true if
+    // it was dealt with here and the interface must not see it.
+    virtual bool onRaw(void* xevent) { return false; }
+    // Files dragged into the window (with acceptDrops): whether they would be taken now, and what to do
+    // with them. The paths are those of files of this computer.
+    virtual bool acceptsDrop() { return false; }
+    virtual void onDrop(const std::vector<std::wstring>& paths) {}
+    // The messages of the windows of Windows that the code above knows (WM_KEYDOWN, WM_CLOSE). The base
+    // class does what every window does with them.
+    virtual LRESULT handle(UINT message, WPARAM wParam, LPARAM lParam);
+    void renderFrame();
+    // Whether the latest click or key press in this window came from the remote operator.
+    bool remoteInteraction() const { return remoteAction_; }
+    float dpiScale() const { return canvas_.scale(); }
+    Rect clientRect() const { return {0, 0, canvas_.width(), canvas_.height()}; }
+    // Paints the signature warm-to-night background.
+    void background(Canvas& c);
+    // Window buttons for custom frames; returns the width they use.
+    float windowButtons(Ui& ui, const Rect& bar, bool minimize, bool maximize);
+    void resizeToDips(float width, float height);
+
+    Canvas canvas_;
+    Ui ui_;
+    HWND hwnd_ = 0;
+    WindowOptions options_;
+    bool vsync_ = true;
+
+private:
+    friend struct WindowEvents;
+    struct X;
+    std::unique_ptr<X> x_;
+    void onEvent(void* xevent);
+    bool onDrag(void* xevent);  // the messages of dragging and dropping (XDND)
+    unsigned long dragSource_ = 0;  // the window files are being dragged from
+    bool dragHasFiles_ = false, dropPending_ = false;
+    void noteOrigin(bool pointer, bool key);
+    bool remoteAction_ = false;
+    bool remoteKey_ = false;
+    bool inFrame_ = false;
+    std::atomic<bool> wanted_{true};
+    bool animating_ = false;
+    bool maximized_ = false;
+    bool fullscreen_ = false;
+};
+
+// Handles what happened to every window since the last call, for at most `timeoutMs` when nothing
+// did, and paints the windows that need it. False once no window is left.
+bool processWindowEvents(int timeoutMs);
+// Makes processWindowEvents return at once (from any thread): something happened that it should look at.
+void wakeWindowEvents();
+// The pointer shape of the window being drawn.
+void setPointerShape(HCURSOR shape);
+// A pointer shape from a picture (BGRA, straight alpha) with its hot spot; 0 if it cannot be made.
+HCURSOR createPointerShape(const uint8_t* bgra, int width, int height, int hotX, int hotY);
+void destroyPointerShape(HCURSOR shape);
+
+#endif  // _WIN32
+
+// Native dialogs (the file chooser of the system).
 std::vector<std::wstring> pickFiles(HWND owner, bool folders, bool multiple);
 
 }  // namespace fd::ui

@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ui/gfx.h"
@@ -53,7 +54,7 @@ public:
     explicit Ui(Canvas& canvas) : c(canvas) {}
     Canvas& c;
     Input in;
-    HWND window = nullptr;
+    HWND window{};
 
     void beginFrame();
     void endFrame();

@@ -1,0 +1,155 @@
+FELIDESK PER LINUX - LEGGIMI
+============================
+
+FeliDesk e' il programma per controllare un computer a distanza (o lasciarsi controllare). Questa e'
+la versione per Linux, ancora giovane: ha la stessa finestra della versione per Windows (ID, codice,
+connessione, richieste di accesso, chat, file, impostazioni), e si parla con quella per Windows.
+
+Licenza: PolyForm Noncommercial 1.0.0 (uso non commerciale). Vedi il file LICENSE.
+
+
+COSA SERVE
+----------
+- Linux x86-64 con una sessione grafica X11 (Xorg). Su Wayland puoi CONTROLLARE altri computer
+  (il programma gira nello strato di compatibilita' XWayland), ma NON farti controllare: vedi sotto
+  "Perche' Wayland no". Molte distribuzioni permettono di scegliere "Xorg" o "X11" nella schermata
+  di accesso.
+- Il programma e' compilato su una distribuzione recente (glibc 2.43 o piu' nuova: Ubuntu 26.04,
+  Fedora 44, Arch/CachyOS aggiornate). Su una piu' vecchia non parte: in quel caso si ricompila dai
+  sorgenti (vedi in fondo), e' un comando solo.
+- Librerie (di solito gia' presenti): libX11, libXtst, libXfixes, libXrandr, libXi, libXrender,
+  libpulse (o pipewire-pulse), libcairo, libfreetype, libopenh264, libglib2.0 (per l'icona).
+  Debian/Ubuntu: sudo apt install libopenh264-8 libcairo2 libpulse0 libxtst6 libxrandr2 libxi6 libxfixes3 libxrender1 libglib2.0-0
+  Arch/CachyOS:  sudo pacman -S openh264 cairo libpulse libxtst libxrandr libxi libxfixes libxrender glib2
+  Fedora:        sudo dnf install openh264 cairo pulseaudio-libs libXtst libXrandr libXi libXfixes libXrender glib2
+                 (openh264 sta nel deposito "fedora-cisco-openh264": dnf config-manager --enable fedora-cisco-openh264)
+- Per le prove automatiche: Xvfb e PulseAudio (apt install xvfb pulseaudio-utils pulseaudio).
+
+
+COSA C'E' IN QUESTA CARTELLA
+----------------------------
+felidesk         il programma
+FeliDeskServer   il server di collegamento da solo (lo stesso del programma per Windows)
+fonts/           i caratteri del programma (devono stare accanto a felidesk)
+install.sh       lo installa per il tuo utente: menu delle applicazioni e comando "felidesk"
+prove/           le prove automatiche (non servono per usarlo)
+LEGGIMI.txt, LICENSE, felidesk.png
+(i sorgenti sono un archivio a parte: FeliDesk-Linux-sorgenti-VERSIONE.tar.gz)
+
+
+INSTALLARE E AVVIARE
+--------------------
+    sh install.sh            (niente root: mette tutto in ~/.local/opt/felidesk)
+Poi si apre dal menu delle applicazioni ("FeliDesk") o dal terminale con  felidesk .
+Per toglierlo:  sh install.sh --remove
+
+Si puo' anche usare senza installare:  ./felidesk
+Una volta aperto, la finestra e' quella che conosci: "Il tuo ID" e il "Codice temporaneo" a sinistra, la
+casella per collegarti a un altro computer sotto.
+
+Chiudere la finestra NON chiude il programma (resta attivo, per l'accesso non presidiato). Si riapre
+dall'ICONA VICINO ALL'OROLOGIO (clic; dal suo menu anche "Esci"), oppure avviando di nuovo FeliDesk.
+L'icona compare su KDE, XFCE, Cinnamon, MATE e simili; GNOME la mostra solo con l'estensione
+"AppIndicator and KStatusNotifierItem Support". Per fare in modo che chiudere la finestra termini il
+programma: Impostazioni > Generale > spegni "La chiusura lascia FeliDesk in background".
+Per partire da solo con il desktop: Impostazioni > Generale > "Avvia FeliDesk con il desktop".
+
+
+PRIMO USO
+---------
+Serve un SERVER di collegamento: un solo computer lo fa girare, gli altri lo usano.
+  - Il piu' semplice: nella finestra di un computer, "Ospita su questo PC" (striscia in alto, o
+    Impostazioni > Rete) e copia l'invito (felidesk://...). Oppure, da terminale:
+    ./felidesk server --port 21116  e copia l'invito che stampa (sostituisci INDIRIZZO con quello
+    vero del computer). Servono aperti sul router TCP 21116 e UDP 21116 e 49160-49200.
+  - Sugli altri computer, nella finestra: incolla l'invito nella striscia in alto e premi "Usa invito".
+La chiave dell'invito e' un segreto: non scriverla in chat pubbliche.
+
+Per CONTROLLARE un computer: scrivi il suo ID (9 cifre) e scegli "Chiedi di entrare", "Codice" o
+"Password", poi "Collegati". Sul computer controllato compare la richiesta con un CODICE DI
+CONTROLLO di 6 cifre: deve essere UGUALE a quello che vedi tu. Mentre la sessione e' attiva, sul
+computer controllato c'e' sempre un'isola in alto con "chi sta controllando", chat, file e il tasto
+Disconnetti: non si puo' nascondere ne' chiudere.
+
+
+DA TERMINALE (senza finestra principale)
+----------------------------------------
+    felidesk host                         condivide lo schermo; chiede conferma nel terminale
+    felidesk view 123456789 --code ABCDEF mostra lo schermo di un altro computer in una finestra
+    felidesk config --invite "felidesk://..." --name "Il mio computer"
+    felidesk server --port 21116          il server di collegamento
+Dati e impostazioni: ~/.config/FeliDesk  (--data CARTELLA per un altro profilo, utile per provare
+host e viewer sullo stesso computer). Registro: ~/.config/FeliDesk/felidesk.log
+
+
+COSA FUNZIONA (provato)
+-----------------------
+Con le prove automatiche (sh prove/test-linux.sh prove) su due schermi virtuali, e tra Windows e Linux:
+- collegamento con ID, codice, approvazione, codice di controllo; richiesta di accesso con i
+  permessi, isola sempre visibile, chat, fine sessione dal computer controllato;
+- video dello schermo (H.264 in software con OpenH264) a 60 fotogrammi al secondo in locale;
+- mouse, tastiera (come tasti, e come testo per i caratteri che non sono sulla tastiera);
+- la finestra di sessione di Windows: barra spostabile e richiudibile, scelta del monitor, solo vista,
+  qualita' video, volume, appunti, chat, file, schermata, combinazioni di tasti, statistiche, schermo
+  intero (Ctrl+Alt+Invio);
+- il MIXER AUDIO per programma: chi guarda puo' abbassare o zittire i singoli programmi del computer
+  controllato (provato con PulseAudio; PipeWire parla la stessa lingua ma non e' stato provato);
+- i PUNTATORI CON IL NOME: sul computer controllato il nome di chi sta usando il mouse compare accanto
+  al puntatore quando si ferma, e la freccia dell'altro resta dove l'ha lasciata;
+- l'ICONA vicino all'orologio con il suo menu (provata con un pannello finto);
+- file e cartelle TRASCINATI nella finestra di sessione e sull'isola (XDND; provato con una finta
+  sorgente, non con un gestore di file vero);
+- appunti (testo e immagini, anche grandi), audio del computer controllato (PulseAudio/PipeWire),
+  invio di file e cartella condivisa, con le stesse protezioni di Windows;
+- una sessione tra Windows e Linux nei due versi: un host Linux visto E CONTROLLATO da un
+  visualizzatore Windows (immagine, mouse, click, tasti, chat, fine), e un host Windows visto da un
+  visualizzatore Linux (immagine; il controllo di Windows da Linux non e' stato provato);
+- guardare un altro computer da un desktop Wayland (XWayland);
+- crittografia, firme e controllo dell'identita' compatibili con la versione per Windows.
+
+
+PERCHE' WAYLAND NO (per farsi controllare)
+------------------------------------------
+Con X11 un programma puo' leggere tutto lo schermo e muovere mouse e tastiera: FeliDesk fa cosi'.
+Wayland lo vieta di proposito: un programma vede solo le proprie finestre. L'unica strada e' chiedere
+il permesso al desktop attraverso i "portali" (uno per lo schermo, con PipeWire, e uno per mouse e
+tastiera), che GNOME, KDE e gli altri realizzano in modo diverso e non tutti offrono. Sono due pezzi
+nuovi del programma, non ancora scritti. Su Wayland la finestra principale lo dice con una scritta
+arancione sotto il tuo codice; chat e file funzionano.
+
+
+COSA NON C'E' (ancora)
+----------------------
+- Farsi controllare su Wayland.
+- Gli aggiornamenti automatici: si aggiorna scaricando la nuova versione.
+- I nomi accanto ai puntatori si vedono anche nell'immagine trasmessa (Windows li esclude, X11 non
+  lo permette), e il puntatore di sistema non cambia colore come su Windows.
+- La tastiera "automatica" tra layout diversi (Windows -> Windows c'e'): da Linux i tasti arrivano
+  come tasti.
+- L'icona vicino all'orologio non e' mai stata vista in un pannello vero.
+- Mai provato su un monitor vero con piu' schermi e su tutti i desktop (GNOME, KDE...): le prove sono
+  su schermi virtuali. Se qualcosa non va, dimmi cosa e su quale desktop.
+- Il rilevamento di chi sta usando il mouse del computer controllato (la "guardia") usa XInput 2: e'
+  scritto ma sugli schermi virtuali non ci sono mouse veri, quindi e' poco provato.
+- Il relè (STUN/TURN) tra due reti diverse non e' stato provato su Linux.
+
+
+SICUREZZA
+---------
+- La sessione parte solo dopo la TUA risposta nella richiesta; senza risposta entro un minuto e' rifiutata.
+- Il codice di controllo serve a scoprire chi si mette in mezzo: se i due codici sono diversi, rifiuta.
+- Segreti (chiave del dispositivo, password) in file leggibili solo dal tuo utente (0600); NON sono
+  protetti dal sistema come con Windows (DPAPI): chi legge i tuoi file li legge.
+
+
+RICOMPILARE (serve cmake, ninja, gcc o clang, e le librerie di sviluppo)
+------------------------------------------------------------------------
+Debian/Ubuntu:
+      sudo apt install build-essential cmake ninja-build pkg-config libx11-dev libxtst-dev libxfixes-dev \
+           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev
+Poi:
+      mkdir sorgenti && tar -xzf FeliDesk-Linux-sorgenti-*.tar.gz -C sorgenti && cd sorgenti
+      cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      cmake --build build
+I programmi finiscono in build/bin; per usare quelli: copia i caratteri accanto (cp -r third_party/fonts
+build/bin/fonts) oppure installa con install.sh dopo aver messo i programmi in una cartella con fonts/.

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/util.h"
+#include "video/types.h"
 
 namespace fd::video {
 
@@ -20,17 +21,6 @@ struct Device {
 
 // adapter == nullptr selects the default hardware adapter (WARP if there is none).
 Device createDevice(IDXGIAdapter1* adapter = nullptr);
-
-struct MonitorInfo {
-    int index = 0;
-    std::string name;       // friendly name
-    std::wstring device;    // "\\.\DISPLAY1"
-    RECT rect{};            // desktop coordinates, physical pixels
-    bool primary = false;
-    int rotation = 0;       // 0, 90, 180, 270
-    int width() const { return rect.right - rect.left; }
-    int height() const { return rect.bottom - rect.top; }
-};
 
 std::vector<MonitorInfo> enumerateMonitors();
 // Finds the adapter/output pair driving a monitor.

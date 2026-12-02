@@ -1,13 +1,21 @@
 // The window showing a remote computer: GPU rendered video, the collapsible toolbar,
 // side panels and the forwarding of mouse and keyboard.
 #pragma once
+#ifndef _WIN32
+#include "ui/session_window_x11.h"
+#else
 #include "input/keyboard.h"
+#include "ui/pointer_use.h"
 #include "session/viewer_session.h"
 #include "ui/panels.h"
 #include "ui/system_pointer.h"
 #include "video/convert.h"
 
 namespace fd::ui {
+
+inline constexpr float kPanelWidth = 360;  // the chat and the files, beside the picture
+// no pointer at all over the picture
+inline HCURSOR hiddenCursor() { return nullptr; }
 
 // Two pointers share the remote screen: each has its colour.
 inline constexpr uint32_t kMyPointer = 0x2F7BFF;     // yours: blue
@@ -38,6 +46,7 @@ private:
     enum class Popup { None, Monitors, Quality, Keys, Audio };
 
     void attachOutput();
+    void paintVideo(Ui& ui, const ViewerSnapshot& s);
     void toolbar(Ui& ui, const ViewerSnapshot& s);
     // Dragging the toolbar by any part that is not a button.
     void moveToolbar(Ui& ui);
@@ -105,3 +114,4 @@ private:
 };
 
 }  // namespace fd::ui
+#endif  // _WIN32

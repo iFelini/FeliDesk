@@ -1,6 +1,8 @@
 #include "ui/panels.h"
 
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 
 #include <algorithm>
 #include <ctime>
@@ -175,6 +177,7 @@ void ChatPanel::draw(Ui& ui, const Rect& area, const std::shared_ptr<SessionBase
     }
 }
 
+#ifdef _WIN32
 std::vector<std::wstring> FilesPanel::droppedFiles(HDROP drop) {
     std::vector<std::wstring> out;
     const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
@@ -186,6 +189,7 @@ std::vector<std::wstring> FilesPanel::droppedFiles(HDROP drop) {
     DragFinish(drop);
     return out;
 }
+#endif
 
 // Where this session's files are on this computer; a click opens it.
 void FilesPanel::sessionBanner(Ui& ui, const Rect& r, const std::shared_ptr<SessionBase>& session) {

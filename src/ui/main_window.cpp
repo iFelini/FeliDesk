@@ -1,16 +1,23 @@
 #include "ui/main_window.h"
 
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 
 #include <algorithm>
+#include <cmath>
 #include <thread>
 
 #include "files/share.h"
 #include "ui/app.h"
 #include "ui/strings.h"
 #include "version.h"
+#ifdef _WIN32
 #include "video/decoder.h"
 #include "video/encoder.h"
+#else
+#include "x11/x11_display.h"
+#endif
 
 namespace fd::ui {
 
@@ -171,9 +178,18 @@ void MainWindow::onClose() {
         hide();
         if (!trayHintShown_) {
             trayHintShown_ = true;
+#ifdef _WIN32
             App::get().notify(L"FeliDesk",
                               tr(L"FeliDesk resta attivo nell'area di notifica.",
                                  L"FeliDesk keeps running in the notification area."));
+#else
+            App::get().notify(
+                L"FeliDesk",
+                App::get().trayShown()
+                    ? tr(L"FeliDesk resta attivo nell'area di notifica.", L"FeliDesk keeps running in the notification area.")
+                    : tr(L"FeliDesk resta attivo in background: per riaprire la finestra avvia di nuovo FeliDesk.",
+                         L"FeliDesk keeps running in the background: start FeliDesk again to reopen the window."));
+#endif
         }
         return;
     }
@@ -635,8 +651,13 @@ void MainWindow::thisComputer(Ui& ui, const Rect& r) {
     {
         Rect row = codeArea.takeTop(48);
         const std::wstring code = formatCode(engine.temporaryCode());
-        const float w = std::min(c.textWidth(code, 30, Weight::Light, 1.5f) + 18, row.w - 84);
-        c.text(code, row.takeLeft(w, 8), {30, Weight::Light, kText, Align::Start, Align::Center, false, 1.5f});
+        // a code of wide letters is written smaller rather than cut short: it has to be read out whole
+        const float room = row.w - 84;
+        float size = 30;
+        const float full = c.textWidth(code, size, Weight::Light, 1.5f);
+        if (full > room) size = std::max(16.0f, std::floor(size * (room - 2) / full * 2) / 2);
+        const float w = std::min(c.textWidth(code, size, Weight::Light, 1.5f) + 18, room);
+        c.text(code, row.takeLeft(w, 8), {size, Weight::Light, kText, Align::Start, Align::Center, false, 1.5f});
         if (ui.iconButton("home.copycode", {row.x, row.cy() - 18, 36, 36}, icon::kCopy,
                           tr(L"Copia codice", L"Copy code"))) {
             App::copyText(code);
@@ -648,7 +669,16 @@ void MainWindow::thisComputer(Ui& ui, const Rect& r) {
     }
     Rect foot{r.x + 24, r.bottom() - 40, r.w - 48, 24};
     std::wstring footer;
-    if (!settings.allowIncoming)
+    Color footerColor = kTextDim;
+    bool wayland = false;
+#ifndef _WIN32
+    wayland = x11::underWayland();
+#endif
+    if (wayland) {
+        footer = tr(L"Wayland: per farti controllare serve una sessione X11.",
+                    L"Wayland: being controlled needs an X11 session.");
+        footerColor = Color(0xF2A33A);
+    } else if (!settings.allowIncoming)
         footer = tr(L"Le connessioni in entrata sono disattivate nelle impostazioni di sicurezza.",
                     L"Incoming connections are turned off in the security settings.");
     else if (settings.codeSkipsApproval)
@@ -668,7 +698,7 @@ void MainWindow::thisComputer(Ui& ui, const Rect& r) {
         }
     }
     c.fill({r.x + 24, r.bottom() - 54, r.w - 48, 1}, kLine);
-    c.text(footer, foot, {12.5f, Weight::Light, kTextDim});
+    c.text(footer, foot, {12.5f, Weight::Light, footerColor});
 }
 
 void MainWindow::startConnection() {
@@ -1091,6 +1121,7 @@ float MainWindow::general(Ui& ui, Rect area) {
     }
     divider(ui, area);
     section(ui, area, tr(L"Avvio", L"Startup"));
+#ifdef _WIN32
     if (ui.toggleRow("general.autostart", area, tr(L"Avvia FeliDesk con Windows", L"Start FeliDesk with Windows"),
                      tr(L"Parte ridotto nell'area di notifica. Serve per l'accesso non presidiato dopo un riavvio "
                         L"(dopo l'accesso dell'utente a Windows).",
@@ -1103,6 +1134,20 @@ float MainWindow::general(Ui& ui, Rect area) {
                      tr(L"Se disattivato, chiudere la finestra termina FeliDesk.",
                         L"When off, closing the window quits FeliDesk."),
                      s.minimizeToTray))
+#else
+    if (ui.toggleRow("general.autostart", area, tr(L"Avvia FeliDesk con il desktop", L"Start FeliDesk with the desktop"),
+                     tr(L"Parte senza finestra, in background. Serve per l'accesso non presidiato dopo un riavvio "
+                        L"(dopo l'accesso dell'utente al desktop).",
+                        L"Starts without a window, in the background. Needed for unattended access after a reboot "
+                        L"(once the user has signed in to the desktop)."),
+                     s.startWithWindows))
+        App::get().setAutostart(!s.startWithWindows);
+    if (ui.toggleRow("general.tray", area,
+                     tr(L"La chiusura lascia FeliDesk in background", L"Closing keeps FeliDesk running in the background"),
+                     tr(L"Se disattivato, chiudere la finestra termina FeliDesk. Per riaprire la finestra avvia di nuovo FeliDesk.",
+                        L"When off, closing the window quits FeliDesk. To reopen the window start FeliDesk again."),
+                     s.minimizeToTray))
+#endif
         config.update([](Settings& v) { v.minimizeToTray = !v.minimizeToTray; });
     return area.y;
 }
@@ -1142,7 +1187,11 @@ float MainWindow::security(Ui& ui, Rect area) {
                      s.renewCodeAfterSession))
         config.update([](Settings& v) { v.renewCodeAfterSession = !v.renewCodeAfterSession; });
     if (ui.toggleRow("sec.lock", area,
+#ifdef _WIN32
                      tr(L"Blocca Windows al termine di una sessione", L"Lock Windows when a session ends"), L"",
+#else
+                     tr(L"Blocca lo schermo al termine di una sessione", L"Lock the screen when a session ends"), L"",
+#endif
                      s.lockAfterSession))
         config.update([](Settings& v) { v.lockAfterSession = !v.lockAfterSession; });
 
@@ -1458,6 +1507,7 @@ float MainWindow::videoPage(Ui& ui, Rect area) {
     const Settings s = config.settings();
     if (!encodersKnown_) {
         encodersKnown_ = true;
+#ifdef _WIN32
         try {
             const auto& device = GfxCore::get().device();
             encoders_ = video::listHardwareEncoders(device, Codec::H264);
@@ -1465,6 +1515,10 @@ float MainWindow::videoPage(Ui& ui, Rect area) {
             hevcDecoder_ = video::VideoDecoder::supports(Codec::Hevc);
         } catch (const std::exception&) {
         }
+#else
+        // on Linux the video is encoded and decoded in software, in H.264 only
+        hevcDecoder_ = false;
+#endif
     }
     section(ui, area, tr(L"Quando ti colleghi a un altro PC", L"When you connect to another PC"),
             tr(L"Valori iniziali delle nuove sessioni; puoi cambiarli anche dalla barra della sessione.",
@@ -1498,8 +1552,13 @@ float MainWindow::videoPage(Ui& ui, Rect area) {
     if (ui.toggleRow("video.hevc", area, tr(L"Preferisci H.265 (HEVC)", L"Prefer H.265 (HEVC)"),
                      hevcDecoder_ ? tr(L"Usato solo se anche il computer remoto ha un codificatore HEVC.",
                                        L"Used only if the remote computer has a HEVC encoder too.")
+#ifdef _WIN32
                                   : tr(L"Questo PC non ha il decodificatore HEVC di Windows: si usa H.264.",
                                        L"This PC lacks the Windows HEVC decoder: H.264 is used."),
+#else
+                                  : tr(L"Su Linux il video si decodifica solo in H.264.",
+                                       L"On Linux the video is decoded in H.264 only."),
+#endif
                      s.preferHevc && hevcDecoder_, hevcDecoder_))
         config.update([](Settings& v) { v.preferHevc = !v.preferHevc; });
     divider(ui, area);
@@ -1550,8 +1609,12 @@ float MainWindow::about(Ui& ui, Rect area) {
             const fs::path p = exePath().parent_path() / L"docs" / L"GUIDA.md";
             std::error_code ec;
             if (fs::exists(p, ec))
+#ifdef _WIN32
                 ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + p.native() + L"\"").c_str(), nullptr,
                               SW_SHOWNORMAL);
+#else
+                App::openPath(p);
+#endif
             else
                 toast(tr(L"Guida non trovata accanto al programma", L"Guide not found next to the program"));
         });

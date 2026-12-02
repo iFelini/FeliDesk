@@ -1,17 +1,25 @@
-// Direct2D / DirectWrite drawing surface in device independent pixels, sharing one
-// Direct3D device with the video renderer.
+// The drawing surface in device independent pixels: Direct2D / DirectWrite on Windows (sharing
+// one Direct3D device with the video renderer), Cairo on Linux. The two have the same interface.
 #pragma once
+#ifdef _WIN32
 #include <d2d1_3.h>
 #include <dcomp.h>
 #include <dwrite_3.h>
+#include <wincodec.h>
+#else
+#include <cairo/cairo.h>
+#endif
 
 #include <map>
 #include <string>
 #include <string_view>
-#include <wincodec.h>
 #include <vector>
 
+#ifdef _WIN32
 #include "video/d3d.h"
+#else
+#include "ui/uicompat.h"
+#endif
 
 namespace fd::ui {
 
@@ -25,7 +33,9 @@ struct Color {
         c.a = value;
         return c;
     }
+#ifdef _WIN32
     D2D1_COLOR_F d2d() const { return {r, g, b, a}; }
+#endif
 };
 
 // Palette taken from the design reference.
@@ -84,7 +94,9 @@ struct Rect {
         w -= n + gap;
         return r;
     }
+#ifdef _WIN32
     D2D1_RECT_F d2d() const { return {x, y, x + w, y + h}; }
+#endif
 };
 
 enum class Weight { Light = 300, Regular = 400, Medium = 500, SemiBold = 600 };
@@ -100,6 +112,7 @@ struct TextStyle {
     float spacing = 0;  // extra letter spacing
 };
 
+#ifdef _WIN32
 // Process-wide factories, fonts and the GPU device used by all windows.
 class GfxCore {
 public:
@@ -197,5 +210,70 @@ private:
     float scale_ = 1;
     uint64_t generation_ = 0;
 };
+
+#else
+// The Linux canvas: Cairo draws into a picture in memory the size of the window, which is then copied
+// to the window (ui/window_x11.cpp). Text is laid out here from the bundled Outfit fonts (FreeType).
+class Canvas {
+public:
+    Canvas();
+    ~Canvas();
+    Canvas(const Canvas&) = delete;
+    Canvas& operator=(const Canvas&) = delete;
+
+    // A window of X11 (its id); `transparent` is not supported on Linux and is ignored.
+    void attach(HWND window, bool transparent = false);
+    void reset();
+    // The size of the window in pixels: the picture is made again when it changes.
+    void resize(int pixelWidth, int pixelHeight);
+    void begin();                  // starts a frame
+    // Copies the finished frame to the window; false if there is nothing to copy.
+    bool end(bool vsync = true);
+    float scale() const { return scale_; }
+    void setScale(float scale) { scale_ = scale; }
+    float width() const { return pixelW_ / scale_; }
+    float height() const { return pixelH_ / scale_; }
+    // The picture drawn so far, BGRA with premultiplied alpha, for the code that needs the pixels.
+    const uint8_t* pixels(int& width, int& height, int& stride) const;
+
+    void clear(const Color& color);
+    void fill(const Rect& r, const Color& color, float radius = 0);
+    void stroke(const Rect& r, const Color& color, float radius = 0, float width = 1, bool dashed = false);
+    void circle(float cx, float cy, float radius, const Color& color);
+    void ring(float cx, float cy, float radius, const Color& color, float width = 1);
+    void arc(float cx, float cy, float radius, float startDeg, float sweepDeg, const Color& color, float width);
+    void line(float x1, float y1, float x2, float y2, const Color& color, float width = 1);
+    void gradient(const Rect& r, const std::vector<std::pair<float, Color>>& stops, float x1, float y1, float x2,
+                  float y2, float radius = 0);
+    void glow(float cx, float cy, float rx, float ry, const Color& color);
+    void stripes(const Rect& r, float radius, const Color& color);  // diagonal hatching
+    void backdrop();                                                // the window background
+    bool pictureSize(const std::wstring& file, float& width, float& height);
+    void picture(const std::wstring& file, const Rect& r, float radius);
+    void text(std::wstring_view s, const Rect& r, const TextStyle& style);
+    float textWidth(std::wstring_view s, float size, Weight weight = Weight::Regular, float spacing = 0);
+    float textHeight(std::wstring_view s, float width, float size, Weight weight = Weight::Regular);
+    float caretX(std::wstring_view s, size_t index, float size, Weight weight);
+    size_t indexAt(std::wstring_view s, float x, float size, Weight weight);
+    void path(const char* data, const Rect& r, const Color& color, float strokeWidth = 1.5f, bool filled = false);
+    void logo(const Rect& r);  // the FeliDesk mark
+    void bitmap(const uint8_t* bgra, int width, int height, const Rect& r);
+    // An opaque BGRA picture of the other screen, scaled into `r` (smoothly), without copying it first.
+    void frame(const uint8_t* bgra, int width, int height, int stride, const Rect& r);
+    void pushClip(const Rect& r);
+    void popClip();
+    void pushOpacity(float opacity);
+    void popOpacity();
+
+private:
+    struct Impl;
+    Impl* impl_ = nullptr;
+    HWND window_ = 0;
+    int pixelW_ = 1, pixelH_ = 1;
+    float scale_ = 1;
+    friend struct CanvasAccess;
+};
+
+#endif  // _WIN32
 
 }  // namespace fd::ui

@@ -1,6 +1,10 @@
 // Moving the floating bars: never outside their area, and drawn to its edges.
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "ui/uicompat.h"
+#endif
 
 namespace fd::ui {
 

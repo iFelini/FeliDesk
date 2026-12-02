@@ -2,11 +2,11 @@
 // or button press came from the person sitting at it or was injected by software. The
 // interface uses this to keep security settings and permissions for the owner.
 #pragma once
-#include <windows.h>
-
 #include <cstdint>
 #include <mutex>
 #include <optional>
+
+#include "core/util.h"
 
 namespace fd::input {
 
@@ -23,6 +23,10 @@ public:
 // do. While they are, and until the mouse has rested for kHoldMs, they have it to
 // themselves. Movements and clicks made by programs (the remote viewer included) do not
 // count.
+// The message number that stands for "the pointer moved" in OwnerMouse::event (that of Windows, WM_MOUSEMOVE,
+// on both systems); any other number is a button or the wheel.
+inline constexpr UINT kMouseMoveMessage = 0x0200;
+
 class OwnerMouse {
 public:
     static constexpr uint64_t kHoldMs = 2000;

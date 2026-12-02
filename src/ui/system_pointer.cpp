@@ -32,14 +32,6 @@ void fade(Bytes& pixels, float opacity) {
 
 }  // namespace
 
-PointerUse pointerUse(uint64_t now, uint64_t ownerUsed, uint64_t viewerUsed) {
-    constexpr uint64_t rest = input::OwnerMouse::kHoldMs;
-    // while the owner holds the mouse it is theirs, whatever the other one does
-    if (ownerUsed && now < ownerUsed + rest) return {false, true};
-    if (viewerUsed > ownerUsed) return {true, now < viewerUsed + rest};
-    return {false, false};
-}
-
 video::CursorState arrowShape(uint32_t fill, uint32_t outline, int size) {
     // the arrow of FeliDesk in a box of 24, its tip at (4, 2)
     static constexpr float points[][2] = {{4, 2},      {4, 19.5f},  {8.6f, 15.4f}, {11.6f, 22},

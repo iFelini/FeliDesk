@@ -1,8 +1,10 @@
-// Shared clipboard (text and images) on a dedicated thread with a message-only window.
+// Shared clipboard (text and images) on a dedicated thread: with a message-only window on Windows,
+// with the X11 selection on Linux.
 #pragma once
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -27,18 +29,25 @@ public:
     void apply(ClipboardData data);  // places remote content on the local clipboard
 
 private:
+#ifdef _WIN32
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
-    void run();
     void onUpdate();
     void write(const ClipboardData& data);
+#else
+    struct X;
+    std::unique_ptr<X> x_;
+#endif
+    void run();
 
     std::function<void(const ClipboardData&)> changed_;
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable ready_;
-    HWND window_ = nullptr;
     bool started_ = false;
+#ifdef _WIN32
+    HWND window_ = nullptr;
     std::atomic<DWORD> ownSequence_{0};
+#endif
     // Last content seen in either direction; identical content is never bounced back.
     ClipboardData last_;
 };

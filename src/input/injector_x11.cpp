@@ -1,0 +1,123 @@
+// The Linux injector: the events of the remote viewer become real input events of the X server
+// (XTest), as if a mouse and a keyboard were attached.
+#include <algorithm>
+#include <cmath>
+
+#include "core/log.h"
+#include "input/injector.h"
+#include "input/keymap.h"
+#include "x11/x11_display.h"
+
+namespace fd::input {
+
+InputInjector::InputInjector() = default;
+InputInjector::~InputInjector() { releaseAll(); }
+
+bool InputInjector::connect() {
+    if (display_) return true;
+    if (failed_) return false;
+    display_ = x11::Display::open();
+    if (!display_) {
+        failed_ = true;  // said once: there is no X server, or no XTest in it
+        FD_WARN("remote input cannot be applied: no X server to send it to");
+        return false;
+    }
+    return true;
+}
+
+void InputInjector::setMonitor(const RECT& r) {
+    std::lock_guard lock(mutex_);
+    rect_ = r;
+}
+
+// 0..65535 across the monitor, as pixels of the X screen
+void InputInjector::move(uint16_t x, uint16_t y) {
+    const double w = std::max<long>(1, rect_.right - rect_.left - 1);
+    const double h = std::max<long>(1, rect_.bottom - rect_.top - 1);
+    display_->movePointer(static_cast<int>(std::floor(rect_.left + x / 65535.0 * w + 0.5)),
+                          static_cast<int>(std::floor(rect_.top + y / 65535.0 * h + 0.5)));
+}
+
+void InputInjector::apply(const InputEvent& e) {
+    std::lock_guard lock(mutex_);
+    if (!connect()) return;
+    const bool down = (e.flags & kInputDown) != 0;
+    switch (static_cast<InputType>(e.type)) {
+        case InputType::MouseMove:
+            move(e.x, e.y);
+            break;
+        case InputType::MouseButton:
+            if (e.data < 0 || e.data > 4) return;
+            if (e.flags & kInputHasPosition) move(e.x, e.y);
+            if (down)
+                buttons_ |= 1u << e.data;
+            else
+                buttons_ &= ~(1u << e.data);
+            display_->button(e.data, down);
+            break;
+        case InputType::Wheel:
+            if (e.flags & kInputHasPosition) move(e.x, e.y);
+            display_->wheel(std::clamp<int>(e.data, -1200, 1200), (e.flags & kInputHorizontal) != 0);
+            break;
+        case InputType::Key: {
+            // by position when the viewer sent a scan code, else by the meaning of the key
+            const int evdev = e.scan ? scanToEvdev(e.scan, (e.flags & kInputExtended) != 0) : virtualKeyToEvdev(e.vk);
+            if (evdev) display_->key(evdev, down);
+            break;
+        }
+        case InputType::Text: {
+            if (!down) break;
+            // one UTF-16 unit; a character outside the basic plane comes as two
+            const char16_t unit = static_cast<char16_t>(static_cast<uint16_t>(e.data));
+            if (unit >= 0xD800 && unit <= 0xDBFF) {
+                pendingSurrogate_ = unit;
+                break;
+            }
+            char32_t character = unit;
+            if (unit >= 0xDC00 && unit <= 0xDFFF) {
+                if (!pendingSurrogate_) break;
+                character = 0x10000 + ((static_cast<char32_t>(pendingSurrogate_) - 0xD800) << 10) + (unit - 0xDC00);
+            }
+            pendingSurrogate_ = 0;
+            display_->typeCharacter(character);
+            break;
+        }
+        case InputType::ReleaseAll:
+            pendingSurrogate_ = 0;
+            display_->releaseAll();
+            buttons_ = 0;
+            break;
+    }
+}
+
+void InputInjector::releaseAll() {
+    std::lock_guard lock(mutex_);
+    pendingSurrogate_ = 0;
+    buttons_ = 0;
+    if (display_) display_->releaseAll();
+}
+
+void InputInjector::releaseButtons() {
+    std::lock_guard lock(mutex_);
+    if (display_) display_->releaseButtons();
+    buttons_ = 0;
+}
+
+bool InputInjector::buttonsHeld() const {
+    std::lock_guard lock(mutex_);
+    return buttons_ != 0;
+}
+
+bool yieldToOwner(InputEvent& e) {
+    switch (static_cast<InputType>(e.type)) {
+        case InputType::MouseMove:
+        case InputType::Wheel: return true;
+        case InputType::MouseButton:
+            if (e.flags & kInputDown) return true;
+            e.flags &= static_cast<uint8_t>(~kInputHasPosition);
+            return false;
+        default: return false;  // the keyboard is not concerned
+    }
+}
+
+}  // namespace fd::input

@@ -7,10 +7,9 @@
 #include <thread>
 
 #include "core/config.h"
-#include "video/capture.h"
-#include "video/convert.h"
-#include "video/encoder.h"
+#include "session/protocol.h"
 #include "video/rate_control.h"
+#include "video/types.h"
 
 namespace fd::video {
 

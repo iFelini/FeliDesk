@@ -2,6 +2,9 @@
 
 #include <objbase.h>
 
+#include "video/capture.h"
+#include "video/convert.h"
+#include "video/encoder.h"
 #include <algorithm>
 #include <cmath>
 

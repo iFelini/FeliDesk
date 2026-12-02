@@ -8,6 +8,9 @@
 #include "files/share.h"
 #include "input/keyboard.h"
 #include "version.h"
+#ifdef _WIN32
+#include "video/encoder.h"
+#endif
 
 namespace fd {
 namespace {
@@ -379,11 +382,13 @@ void HostSession::accept(const Permissions& permissions) {
     ResumeGrant grant{crypto::randomBytes(32), permissions, folderName()};
     services_.grantResume(peerKey_, grant);
     startServices(true);
-    bool hevc = false;
+    bool hevc = false;  // only where a GPU encoder for it exists: not in the software encoder of Linux
+#ifdef _WIN32
     try {
         hevc = !video::listHardwareEncoders(video::createDevice(), Codec::Hevc).empty();
     } catch (const std::exception&) {
     }
+#endif
     send({{"t", "accepted"},
           {"perms", announced(permissions).toJson()},
           {"token", base64Encode(grant.token)},

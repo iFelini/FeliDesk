@@ -1,9 +1,27 @@
 #include "session/engine.h"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #include <iphlpapi.h>
+#else
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#include <chrono>
+#include <fstream>
+#include <set>
+#include <spawn.h>
+#include <sstream>
+#include <sys/wait.h>
+#include <thread>
+
+extern char** environ;
+#endif
 
 #include <algorithm>
 
@@ -22,6 +40,76 @@ std::string newCode() {
     return code;
 }
 
+#ifndef _WIN32
+// The interfaces that have a way out to the Internet (a default route), for IPv4 and IPv6.
+std::set<std::string> interfacesWithDefaultRoute() {
+    std::set<std::string> names;
+    std::ifstream v4("/proc/net/route");
+    std::string line;
+    std::getline(v4, line);  // the heading
+    while (std::getline(v4, line)) {
+        std::istringstream in(line);
+        std::string name, destination;
+        in >> name >> destination;
+        if (destination == "00000000") names.insert(name);
+    }
+    std::ifstream v6("/proc/net/ipv6_route");
+    while (std::getline(v6, line)) {
+        std::istringstream in(line);
+        std::string destination, destLen, source, sourceLen, nextHop, metric, refs, use, flags, name;
+        in >> destination >> destLen >> source >> sourceLen >> nextHop >> metric >> refs >> use >> flags >> name;
+        if (destination == "00000000000000000000000000000000" && destLen == "00") names.insert(name);
+    }
+    return names;
+}
+
+// IPv6 addresses the system made up for privacy and changes now and then (temporary): not an address to give out.
+std::set<std::string> temporaryV6() {
+    std::set<std::string> out;
+    std::ifstream in("/proc/net/if_inet6");
+    std::string address, index, prefix, scope, flags, name;
+    while (in >> address >> index >> prefix >> scope >> flags >> name)
+        if (std::stoi(flags, nullptr, 16) & 0x01) out.insert(address);  // IFA_F_TEMPORARY
+    return out;
+}
+
+std::string v6Compact(const in6_addr& a) {
+    static const char* digits = "0123456789abcdef";
+    std::string s;
+    for (int i = 0; i < 16; ++i) {
+        s += digits[a.s6_addr[i] >> 4];
+        s += digits[a.s6_addr[i] & 15];
+    }
+    return s;
+}
+
+// Addresses a friend could use to reach a server hosted on this computer.
+std::vector<std::string> localAddresses() {
+    std::vector<std::string> out, v6;
+    const auto routed = interfacesWithDefaultRoute();
+    const auto temporary = temporaryV6();
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return out;
+    for (const ifaddrs* a = list; a; a = a->ifa_next) {
+        if (!a->ifa_addr || !(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK) || !routed.count(a->ifa_name)) continue;
+        char text[INET6_ADDRSTRLEN] = "";
+        if (a->ifa_addr->sa_family == AF_INET) {
+            inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(a->ifa_addr)->sin_addr, text, sizeof text);
+            if (std::string(text).rfind("169.254.", 0) != 0) out.push_back(text);
+        } else if (a->ifa_addr->sa_family == AF_INET6) {
+            const in6_addr& addr = reinterpret_cast<const sockaddr_in6*>(a->ifa_addr)->sin6_addr;
+            if ((addr.s6_addr[0] & 0xE0) == 0x20 && !temporary.count(v6Compact(addr))) {  // global unicast only (2000::/3)
+                inet_ntop(AF_INET6, &addr, text, sizeof text);
+                v6.push_back("[" + std::string(text) + "]");
+            }
+        }
+    }
+    freeifaddrs(list);
+    if (v6.size() > 1) v6.resize(1);
+    out.insert(out.end(), v6.begin(), v6.end());
+    return out;
+}
+#else
 // Addresses a friend could use to reach a server hosted on this PC.
 std::vector<std::string> localAddresses() {
     std::vector<std::string> out;
@@ -61,8 +149,26 @@ std::vector<std::string> localAddresses() {
     out.insert(out.end(), v6.begin(), v6.end());
     return out;
 }
+#endif
 
 }  // namespace
+
+void lockThisComputer() {
+#ifdef _WIN32
+    LockWorkStation();
+#else
+    // the session manager asks the desktop to lock the screen, whichever desktop it is
+    pid_t pid = 0;
+    char* argv[] = {const_cast<char*>("loginctl"), const_cast<char*>("lock-session"), nullptr};
+    if (posix_spawnp(&pid, "loginctl", nullptr, nullptr, argv, environ) == 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) FD_WARN("the screen could not be locked (loginctl lock-session failed)");
+    } else {
+        FD_WARN("the screen could not be locked (loginctl cannot be started)");
+    }
+#endif
+}
 
 Engine::Engine(const fs::path& dataDirectory) {
     config_ = std::make_unique<Config>(dataDirectory);
@@ -101,7 +207,11 @@ void Engine::shutdown() {
         if (host_ && !host_->ended()) host_->end("local", true);
         for (auto& v : viewers()) v->end("local");
     });
+#ifdef _WIN32
     Sleep(350);  // allow goodbye messages to leave
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));  // allow goodbye messages to leave
+#endif
     executor_.invoke([this] {
         stopped_ = true;
         {
@@ -219,7 +329,7 @@ void Engine::setUnattendedPassword(const std::string& password) {
     std::string sealed;
     if (!password.empty()) {
         const std::string secret = deriveUnattendedSecret(password, identity_->publicKey());
-        if (auto blob = crypto::dpapiProtect(Bytes(secret.begin(), secret.end()))) sealed = base64Encode(*blob);
+        if (auto blob = crypto::sealSecret(Bytes(secret.begin(), secret.end()))) sealed = base64Encode(*blob);
     }
     config_->update([&](Settings& s) {
         s.unattendedSecret = sealed;
@@ -232,7 +342,7 @@ std::string Engine::unattendedSecret() {
     const Settings s = config_->settings();
     if (!s.unattendedEnabled || s.unattendedSecret.empty()) return {};
     auto blob = base64Decode(s.unattendedSecret);
-    auto plain = blob ? crypto::dpapiUnprotect(*blob) : std::nullopt;
+    auto plain = blob ? crypto::unsealSecret(*blob) : std::nullopt;
     return plain ? std::string(plain->begin(), plain->end()) : std::string();
 }
 

@@ -3,6 +3,15 @@
 // writes there and sends the character, so nothing has to be installed or switched on the
 // controlled computer. Shortcuts and special keys remain keys.
 #pragma once
+#ifndef _WIN32
+#include <cstdint>
+
+namespace fd::input {
+// The layout of the program in front, as an identifier that means the same on every computer;
+// 0 if it cannot be told. On Linux it cannot: the viewer then sends keys, not characters.
+uint32_t foregroundLayout();
+}  // namespace fd::input
+#else
 #include <windows.h>
 
 #include <functional>
@@ -59,3 +68,4 @@ private:
 };
 
 }  // namespace fd::input
+#endif  // _WIN32

@@ -1,0 +1,64 @@
+// The Linux side of the guard: the X server says which device each event came from, so the
+// watcher (x11/input_watch) can tell the owner's mouse and keyboard from injected input.
+#include <atomic>
+#include <mutex>
+
+#include "core/log.h"
+#include "input/remote_guard.h"
+#include "x11/input_watch.h"
+
+namespace fd::input {
+namespace {
+std::atomic<int> gScopes{0};
+std::atomic<bool> gInjected{false};
+// when the latest button or key event came from a device of the person at this computer, and when from XTest
+std::atomic<uint64_t> gRealAt{0}, gInjectedAt{0};
+std::mutex gMutex;
+std::unique_ptr<x11::InputWatcher> gWatcher;
+constexpr UINT kButtonMessage = 0x0201;  // any message that is not a movement
+}  // namespace
+
+RemoteControlScope::RemoteControlScope() {
+    std::lock_guard lock(gMutex);
+    if (gScopes++ == 0) {
+        gInjected = false;
+        int x = 0, y = 0;
+        ownerMouse().reset(x11::pointerPosition(x, y) ? std::optional<POINT>(POINT{x, y}) : std::nullopt);
+        x11::InputWatcher::Callbacks cb;
+        cb.pointer = [](bool injected, bool motion, int px, int py) {
+            ownerMouse().event(injected, motion ? kMouseMoveMessage : kButtonMessage, POINT{px, py}, steadyMs());
+            if (!motion) {
+                gInjected = injected;  // a button, not just a move, is an action
+                (injected ? gInjectedAt : gRealAt) = steadyMs();
+            }
+        };
+        cb.key = [](bool injected) {
+            gInjected = injected;
+            (injected ? gInjectedAt : gRealAt) = steadyMs();
+        };
+        gWatcher = x11::InputWatcher::start(std::move(cb));
+        if (!gWatcher) FD_WARN("cannot watch the input devices: the owner's mouse cannot be told from injected input");
+    }
+}
+
+RemoteControlScope::~RemoteControlScope() {
+    std::lock_guard lock(gMutex);
+    if (--gScopes == 0) gWatcher.reset();
+}
+
+bool remoteControlActive() { return gScopes > 0; }
+
+bool latestActionInjected() { return remoteControlActive() && gInjected; }
+
+// Whether the click or key press that the interface is handling right now is the remote operator's. During
+// remote control it is, unless the latest event came from a real device a moment ago; when the devices cannot
+// be watched nothing can be told apart, and it is taken as remote.
+bool currentMessageIsRemote() {
+    if (!remoteControlActive()) return false;
+    if (!gWatcher) return true;
+    const uint64_t now = steadyMs(), real = gRealAt, injected = gInjectedAt;
+    if (real && now - real < 300 && real >= injected) return false;  // a real device acted a moment ago
+    return true;  // during remote control, everything else counts as remote
+}
+
+}  // namespace fd::input

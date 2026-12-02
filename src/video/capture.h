@@ -31,14 +31,6 @@ protected:
     int rotation_ = 0;
 };
 
-struct CursorState {
-    bool visible = false;
-    int x = 0, y = 0;  // hotspot position relative to the monitor
-    uint64_t shapeSerial = 0;
-    int width = 0, height = 0, hotX = 0, hotY = 0;
-    Bytes pixels;  // BGRA, straight alpha
-};
-
 // The picture of a cursor: pixels, size and hot spot.
 bool readCursor(HCURSOR cursor, CursorState& state);
 

@@ -1,11 +1,8 @@
 #include "files/transfer.h"
 
-#include <knownfolders.h>
-#include <objbase.h>
-#include <shellapi.h>
-
 #include <algorithm>
 #include <chrono>
+#include <thread>
 
 #include "core/json.h"
 #include "core/log.h"
@@ -30,13 +27,6 @@ struct DataHeader {
     uint64_t offset;
 };
 #pragma pack(pop)
-
-// Remote requests may only name files on lettered drives. Network (UNC) and device paths
-// are refused: opening them would let the other side make this PC authenticate elsewhere.
-bool onLocalDrive(const fs::path& p) {
-    const std::wstring& s = p.native();
-    return s.size() >= 3 && iswalpha(s[0]) && s[1] == L':' && (s[2] == L'\\' || s[2] == L'/');
-}
 
 struct Rate {
     uint64_t at = 0, bytes = 0;
@@ -139,14 +129,13 @@ void TransferManager::sendPaths(const std::vector<fs::path>& paths, bool request
             // symbolic links and junctions are not followed
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
             for (; !ec && it != end && job->files.size() <= kMaxItems; it.increment(ec)) {
-                const DWORD attributes = GetFileAttributesW(it->path().c_str());
-                if (attributes == INVALID_FILE_ATTRIBUTES ||
-                    ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) && isLink(it->path()))) {
+                const EntryKind kind = entryKind(it->path());
+                if (kind == EntryKind::Missing || kind == EntryKind::Link) {
                     if (it->is_directory(ec)) it.disable_recursion_pending();
                     continue;
                 }
                 const std::string rel = pathUtf8(name / it->path().lexically_relative(root));
-                add(it->path(), rel, (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+                add(it->path(), rel, kind == EntryKind::Folder);
             }
         } else if (fs::is_regular_file(root, ec)) {
             add(root, pathUtf8(name), false);
@@ -310,7 +299,9 @@ void TransferManager::abortAll(const std::string& reason) {
 }
 
 void TransferManager::worker() {
+#ifdef _WIN32
     (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
     while (!stop_) {
         std::shared_ptr<Outgoing> job;
         {
@@ -323,7 +314,9 @@ void TransferManager::worker() {
         }
         if (job) transmit(job);
     }
+#ifdef _WIN32
     CoUninitialize();
+#endif
 }
 
 void TransferManager::transmit(const std::shared_ptr<Outgoing>& job) {
@@ -345,28 +338,24 @@ void TransferManager::transmit(const std::shared_ptr<Outgoing>& job) {
     for (uint32_t index = 0; index < job->files.size(); ++index) {
         const SourceFile& f = job->files[index];
         if (f.directory) continue;
-        HANDLE h = CreateFileW(f.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                               OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return fail("read");
+        File source = File::openRead(f.path);
+        if (!source.valid()) return fail("read");
         // checked on the open file itself, so nothing can be swapped in between
-        if (!job->source.empty() && !handleInside(h, job->source)) {
-            CloseHandle(h);
-            return fail("denied");
-        }
+        if (!job->source.empty() && !handleInside(source.native(), job->source)) return fail("denied");
         crypto::Sha256 hash;
         uint64_t offset = 0;
         bool ok = true;
         while (offset < f.size) {
             // flow control: wait until the channel drains
-            while (hooks_.buffered() > kBufferLimit && !job->cancelled && !stop_) Sleep(2);
+            while (hooks_.buffered() > kBufferLimit && !job->cancelled && !stop_)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if (job->cancelled || stop_ || (!job->chat && !permitted(job->source))) {
-                CloseHandle(h);
                 if (!job->cancelled && !stop_) fail("denied");
                 return;
             }
-            DWORD read = 0;
-            const DWORD want = static_cast<DWORD>(std::min<uint64_t>(kChunk, f.size - offset));
-            if (!ReadFile(h, packet.data() + sizeof(DataHeader), want, &read, nullptr) || read == 0) {
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(kChunk, f.size - offset));
+            const size_t read = source.read(packet.data() + sizeof(DataHeader), want);
+            if (read == 0) {
                 ok = false;
                 break;
             }
@@ -374,7 +363,6 @@ void TransferManager::transmit(const std::shared_ptr<Outgoing>& job) {
             memcpy(packet.data(), &head, sizeof head);
             hash.update(packet.data() + sizeof head, read);
             if (!hooks_.send(packet.data(), sizeof head + read)) {
-                CloseHandle(h);
                 if (!job->cancelled) fail("lost");
                 return;
             }
@@ -385,7 +373,7 @@ void TransferManager::transmit(const std::shared_ptr<Outgoing>& job) {
             }
             notify(false);
         }
-        CloseHandle(h);
+        source.close();
         if (!ok) return fail("read");  // the file shrank or could not be read
         auto digest = hash.finish();
         sendJson({{"op", "fend"}, {"tid", job->info.id}, {"i", index}, {"hash", hexEncode(digest.data(), 32)}});
@@ -468,10 +456,10 @@ void TransferManager::onJson(const Json& j) {
             if (f.size != 0) return failIncoming(t, "invalid", true);
             // empty files carry no data packets
             closeFile(t, true);
-            t.handle = CreateFileW(f.partPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-            if (t.handle == INVALID_HANDLE_VALUE) return failIncoming(t, "write", true);
+            t.file = File::create(f.partPath);
+            if (!t.file.valid()) return failIncoming(t, "write", true);
             t.open = static_cast<int>(index);
-            if (!t.share.empty() && !handleInside(t.handle, t.share)) return failIncoming(t, "denied", true);
+            if (!t.share.empty() && !handleInside(t.file.native(), t.share)) return failIncoming(t, "denied", true);
             t.hash = std::make_shared<crypto::Sha256>();
             t.open = static_cast<int>(index);
         }
@@ -480,24 +468,21 @@ void TransferManager::onJson(const Json& j) {
         closeFile(t, !good);
         if (good) {
             const fs::path target = uniquePath(f.finalPath);
-            if (MoveFileW(f.partPath.c_str(), target.c_str())) {
+            if (moveFile(f.partPath, target)) {
                 f.done = true;
                 if (t.info.file.empty()) t.info.file = target;
+#ifdef _WIN32
                 // mark of the web: Windows treats the file as coming from another computer
                 static constexpr char zone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
-                std::wstring ads = target.native() + L":Zone.Identifier";
-                HANDLE z = CreateFileW(ads.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-                if (z != INVALID_HANDLE_VALUE) {
-                    DWORD n;
-                    WriteFile(z, zone, sizeof zone - 1, &n, nullptr);
-                    CloseHandle(z);
-                }
+                File mark = File::create(fs::path(target.native() + L":Zone.Identifier"));
+                if (mark.valid()) mark.write(zone, sizeof zone - 1);
+#endif
             } else {
-                DeleteFileW(f.partPath.c_str());
+                removeFile(f.partPath);
                 ++t.failed;
             }
         } else {
-            DeleteFileW(f.partPath.c_str());
+            removeFile(f.partPath);
             ++t.failed;
         }
     } else if (op == "end") {
@@ -566,7 +551,7 @@ void TransferManager::onJson(const Json& j) {
                 }
             } else {
                 const fs::path path = utf8Path(text);
-                if (hooks_.fullAccess() && onLocalDrive(path)) anywhere.push_back(path);
+                if (hooks_.fullAccess() && onLocalDisk(path)) anywhere.push_back(path);
             }
         }
         sendPaths(anywhere, true);
@@ -707,10 +692,9 @@ void TransferManager::startIncoming(Incoming& in) {
 }
 
 void TransferManager::closeFile(Incoming& in, bool discard) {
-    if (in.handle != INVALID_HANDLE_VALUE) {
-        CloseHandle(in.handle);
-        in.handle = INVALID_HANDLE_VALUE;
-        if (discard && in.open >= 0) DeleteFileW(in.files[in.open].partPath.c_str());
+    if (in.file.valid()) {
+        in.file.close();
+        if (discard && in.open >= 0) removeFile(in.files[in.open].partPath);
     }
     in.open = -1;
     in.hash.reset();
@@ -741,16 +725,13 @@ void TransferManager::onData(const uint8_t* data, size_t size) {
         if (in.open != static_cast<int>(h.file)) {
             if (h.offset != 0) return failIncoming(in, "invalid", true);
             closeFile(in, true);
-            in.handle = CreateFileW(f.partPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-            if (in.handle == INVALID_HANDLE_VALUE) return failIncoming(in, "write", true);
+            in.file = File::create(f.partPath);
+            if (!in.file.valid()) return failIncoming(in, "write", true);
             in.open = static_cast<int>(h.file);
-            if (!in.share.empty() && !handleInside(in.handle, in.share)) return failIncoming(in, "denied", true);
+            if (!in.share.empty() && !handleInside(in.file.native(), in.share)) return failIncoming(in, "denied", true);
             in.hash = std::make_shared<crypto::Sha256>();
         }
-        DWORD written = 0;
-        if (!WriteFile(in.handle, data + sizeof h, static_cast<DWORD>(n), &written, nullptr) || written != n)
-            return failIncoming(in, "write", true);
+        if (!in.file.write(data + sizeof h, n)) return failIncoming(in, "write", true);
         std::static_pointer_cast<crypto::Sha256>(in.hash)->update(data + sizeof h, n);
         f.received += n;
         progress(in.info, n);
@@ -800,17 +781,7 @@ void TransferManager::list(uint32_t request, const std::string& path) {
     };
     if (path.empty() && !inShare) {
         if (!share.empty()) add("Shared folder", fs::path(std::string(kShareScheme)), true, 0);
-        for (const GUID* id : {&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Pictures}) {
-            const fs::path p = knownFolder(*id);
-            if (p.empty()) continue;
-            // the name Explorer shows, e.g. "Documenti" for the Documents folder
-            SHFILEINFOW info{};
-            const bool named = SHGetFileInfoW(p.c_str(), 0, &info, sizeof info, SHGFI_DISPLAYNAME) != 0;
-            add(named ? narrow(info.szDisplayName) : pathUtf8(p.filename()), p, true, 0);
-        }
-        wchar_t drives[512];
-        const DWORD n = GetLogicalDriveStringsW(511, drives);
-        for (const wchar_t* d = drives; n && n < 511 && *d; d += wcslen(d) + 1) add(narrow(d), d, true, 0);
+        for (const auto& [name, folder] : startFolders()) add(name, folder, true, 0);
     } else {
         const std::string asked = path.empty() ? std::string(kShareScheme) : path;
         fs::path dir;
@@ -822,7 +793,7 @@ void TransferManager::list(uint32_t request, const std::string& path) {
             dir = utf8Path(path);
         }
         std::error_code ec;
-        if (dir.empty() || (!inShare && !onLocalDrive(dir)) || !fs::is_directory(dir, ec)) {
+        if (dir.empty() || (!inShare && !onLocalDisk(dir)) || !fs::is_directory(dir, ec)) {
             reply["failed"] = true;
         } else {
             if (inShare) {
@@ -832,32 +803,12 @@ void TransferManager::list(uint32_t request, const std::string& path) {
             } else if (dir != dir.root_path()) {
                 reply["parent"] = pathUtf8(dir.parent_path());
             }
-            struct Item {
-                std::wstring name;
-                bool dir;
-                uint64_t size;
-            };
-            std::vector<Item> items;
-            WIN32_FIND_DATAW fd{};
-            HANDLE h = FindFirstFileW((dir / L"*").c_str(), &fd);
-            if (h == INVALID_HANDLE_VALUE) {
-                reply["failed"] = true;
-            } else {
-                do {
-                    const std::wstring name = fd.cFileName;
-                    if (name == L"." || name == L".." || (fd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM)) continue;
-                    // links could point out of the shared folder: they are not offered
-                    if (inShare && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-                        IsReparseTagNameSurrogate(fd.dwReserved0))
-                        continue;
-                    items.push_back({name, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
-                                     (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow});
-                } while (items.size() < 20000 && FindNextFileW(h, &fd));
-                FindClose(h);
-            }
-            std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-                if (a.dir != b.dir) return a.dir;
-                return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+            // links could point out of the shared folder: they are not offered
+            std::vector<DirEntry> items;
+            if (!listFolder(dir, inShare, 20000, items)) reply["failed"] = true;
+            std::sort(items.begin(), items.end(), [](const DirEntry& a, const DirEntry& b) {
+                if (a.folder != b.folder) return a.folder;
+                return compareNames(a.name, b.name) < 0;
             });
             if (items.size() > kMaxListing) {
                 items.resize(kMaxListing);
@@ -865,12 +816,12 @@ void TransferManager::list(uint32_t request, const std::string& path) {
             }
             for (const auto& i : items) {
                 if (!inShare) {
-                    add(narrow(i.name), dir / i.name, i.dir, i.size);
+                    add(narrow(i.name), dir / i.name, i.folder, i.size);
                     continue;
                 }
                 const std::string below = asked.size() > kShareScheme.size() ? asked + "/" : asked;
                 entries.push_back(
-                    {{"n", narrow(i.name)}, {"p", below + narrow(i.name)}, {"d", i.dir}, {"s", i.size}});
+                    {{"n", narrow(i.name)}, {"p", below + narrow(i.name)}, {"d", i.folder}, {"s", i.size}});
             }
         }
     }

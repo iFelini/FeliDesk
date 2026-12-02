@@ -1,9 +1,17 @@
 #include "net/server.h"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #include <iphlpapi.h>
+#else
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 #include <juice/juice.h>
 #include <rtc/rtc.hpp>
@@ -35,6 +43,37 @@ constexpr unsigned long kCredentialLifetimeMs = 24ul * 3600 * 1000;
 constexpr size_t kMaxWaitingBytes = 1024 * 1024;
 constexpr uint64_t kOwnAddressesLifetimeMs = 10000;
 
+#ifndef _WIN32
+// The addresses of this computer's network interfaces, each with the length of its network prefix.
+std::vector<OwnAddress> ownAddresses() {
+    std::vector<OwnAddress> out;
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return out;
+    auto prefixLength = [](const uint8_t* mask, size_t bytes) {
+        int bits = 0;
+        for (size_t i = 0; i < bytes; ++i)
+            for (int b = 7; b >= 0 && (mask[i] >> b & 1); --b) ++bits;
+        return bits;
+    };
+    for (const ifaddrs* a = list; a; a = a->ifa_next) {
+        if (!a->ifa_addr || !a->ifa_netmask) continue;
+        char text[INET6_ADDRSTRLEN] = "";
+        int bits = 0;
+        if (a->ifa_addr->sa_family == AF_INET) {
+            inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(a->ifa_addr)->sin_addr, text, sizeof text);
+            bits = prefixLength(reinterpret_cast<const uint8_t*>(&reinterpret_cast<const sockaddr_in*>(a->ifa_netmask)->sin_addr), 4);
+        } else if (a->ifa_addr->sa_family == AF_INET6) {
+            inet_ntop(AF_INET6, &reinterpret_cast<const sockaddr_in6*>(a->ifa_addr)->sin6_addr, text, sizeof text);
+            bits = prefixLength(reinterpret_cast<const uint8_t*>(&reinterpret_cast<const sockaddr_in6*>(a->ifa_netmask)->sin6_addr), 16);
+        } else {
+            continue;
+        }
+        if (const auto address = parseIp(text)) out.push_back({*address, bits});
+    }
+    freeifaddrs(list);
+    return out;
+}
+#else
 std::vector<OwnAddress> ownAddresses() {
     std::vector<OwnAddress> out;
     const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
@@ -61,6 +100,7 @@ std::vector<OwnAddress> ownAddresses() {
     }
     return out;
 }
+#endif
 
 std::string hostOnly(const std::string& address) {
     auto colon = address.rfind(':');

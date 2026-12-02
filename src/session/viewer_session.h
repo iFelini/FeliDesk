@@ -3,7 +3,7 @@
 #pragma once
 #include "audio/audio.h"
 #include "session/session.h"
-#include "video/capture.h"
+#include "video/types.h"
 #include "video/receiver.h"
 
 namespace fd {

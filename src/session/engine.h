@@ -21,6 +21,9 @@ struct NetworkState {
     bool relayRunning = false;
 };
 
+// Locks the screen of this computer (LockWorkStation on Windows, `loginctl lock-session` on Linux).
+void lockThisComputer();
+
 class Engine final : public SessionServices {
 public:
     // Throws if the identity cannot be loaded.
@@ -98,7 +101,7 @@ private:
     int authFailures_ = 0, codeFailures_ = 0, authPending_ = 0;
     uint64_t lockedUntil_ = 0, lastFailure_ = 0, resumeSerial_ = 0;
     bool stopped_ = false;
-    std::function<void()> locker_ = [] { LockWorkStation(); };
+    std::function<void()> locker_ = [] { lockThisComputer(); };
 
     Executor executor_;  // destroyed first: its tasks use the members above
 };

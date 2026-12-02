@@ -5,6 +5,9 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "version.h"
+#ifdef _WIN32
+#include "video/decoder.h"
+#endif
 
 namespace fd {
 
@@ -380,7 +383,11 @@ void ViewerSession::onAccepted(const Json& m) {
         granted_ = Permissions::fromJson(m.value("perms", Json::object()));
         peerName_ = cleanName(m.value("name", peerName_), 64);
         // offer HEVC only when the host can encode it and this PC can decode it
+#ifdef _WIN32
         hevcHost_ = m.value("hevc", false) && video::VideoDecoder::supports(Codec::Hevc);
+#else
+        hevcHost_ = false;  // this side decodes H.264 only
+#endif
         if (token && token->size() == 32) token_ = *token;
         hostMotion_ = m.value("motion", false);
         hostAcks_ = m.value("vack", false);
