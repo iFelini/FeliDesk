@@ -118,6 +118,13 @@ void Config::load() {
     read(s, "unattendedSecret", c.unattendedSecret);
     if (s.contains("unattendedPermissions"))
         c.unattendedPermissions = Permissions::fromJson(s["unattendedPermissions"]);
+    // Up to 1.12.2 the access to the whole file system was saved as proposed. It is turned off once in the
+    // settings those versions wrote; an unattended access already in use is left as the owner set it up, and
+    // so are the devices that were authorised. What the owner chooses from now on stays.
+    if (!s.contains("fileAccessOffByDefault")) {
+        c.defaultPermissions.files = false;
+        if (!c.unattendedEnabled) c.unattendedPermissions.files = false;
+    }
     int q = static_cast<int>(c.quality);
     read(s, "quality", q);
     c.quality = static_cast<Quality>(std::clamp(q, 0, 3));
@@ -205,6 +212,7 @@ void Config::save() {
                             {"renewCodeAfterSession", c.renewCodeAfterSession},
                             {"lockAfterSession", c.lockAfterSession},
                             {"defaultPermissions", c.defaultPermissions.toJson()},
+                            {"fileAccessOffByDefault", true},
                             {"unattendedEnabled", c.unattendedEnabled},
                             {"unattendedSecret", c.unattendedSecret},
                             {"unattendedPermissions", c.unattendedPermissions.toJson()},

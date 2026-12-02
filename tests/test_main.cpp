@@ -312,6 +312,29 @@ void testConfig() {
     CHECK(s.find("987654321") == std::string::npos);
     c.revoke("a2V5");
     CHECK(!c.findTrusted("a2V5"));
+
+    // the access to the whole file system is not proposed unless the owner turns it on
+    const fs::path fresh = tempRoot() / L"config-files";
+    {
+        Config n(fresh);
+        CHECK(!n.settings().defaultPermissions.files && !n.settings().unattendedPermissions.files);
+        CHECK(n.settings().defaultPermissions.view && n.settings().defaultPermissions.control);
+        n.update([](Settings& s) { s.defaultPermissions.files = true; });
+    }
+    CHECK(Config(fresh).settings().defaultPermissions.files);  // what the owner chose stays
+    // settings written up to 1.12.2 say "on" without having been asked: turned off once
+    auto older = [&](const char* name, bool unattended) {
+        const fs::path dir2 = tempRoot() / name;
+        fs::create_directories(dir2);
+        const std::string json = std::string(R"({"settings":{"unattendedEnabled":)") + (unattended ? "true" : "false") +
+                                 R"(,"defaultPermissions":{"view":true,"control":true,"audio":true,"files":true,"clipboard":true},)" +
+                                 R"("unattendedPermissions":{"view":true,"control":true,"audio":true,"files":true,"clipboard":true}}})";
+        writeFileAtomic(dir2 / L"settings.json", json.data(), json.size());
+        return Config(dir2).settings();
+    };
+    const Settings idle = older("config-old", false), used = older("config-old-unattended", true);
+    CHECK(!idle.defaultPermissions.files && !idle.unattendedPermissions.files && idle.defaultPermissions.control);
+    CHECK(!used.defaultPermissions.files && used.unattendedPermissions.files);  // an access in use is not changed
 }
 
 void testInputMapping() {
@@ -721,7 +744,10 @@ void testSessionApproval() {
 void testSessionCodeAndData() {
     auto pair = Pair::create(L"code");
     REQUIRE(pair->online());
-    pair->host->config().update([](Settings& s) { s.codeSkipsApproval = true; });
+    pair->host->config().update([](Settings& s) {
+        s.codeSkipsApproval = true;
+        s.defaultPermissions.files = true;  // this test also moves files
+    });
 
     auto wrong = pair->connect(AuthMethod::Code, "ZZZZZZ");
     REQUIRE(wrong != nullptr);
