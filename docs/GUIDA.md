@@ -82,7 +82,8 @@ software può aggirarlo.
 ### Chi riceve la richiesta
 La finestra mostra nome, ID, codice di verifica e impronta della chiave. Scegli i permessi (schermo,
 mouse e tastiera, audio, **Accesso al File System**, **Cartella condivisa**, appunti) e premi
-**Accetta** o **Rifiuta**. Senza risposta la richiesta
+**Accetta** o **Rifiuta**. L'**Accesso al File System** è spento in partenza: lo accendi quando serve,
+oppure lo rendi proposto in *Impostazioni › Sicurezza*. Senza risposta la richiesta
 scade dopo 60 secondi.
 
 La casella **Autorizza questo dispositivo…** gli permette di entrare in futuro senza conferma; si
