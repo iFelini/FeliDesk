@@ -323,6 +323,23 @@ void testConfig(const fs::path& root) {
         CHECK(again.settings().deviceName == "Prova");
         CHECK(!again.downloadDirectory().empty());
     }
+    // the access to the whole file system is not proposed unless the owner turns it on
+    const fs::path fresh = root / "config-files";
+    {
+        Config n(fresh);
+        CHECK(!n.settings().defaultPermissions.files && !n.settings().unattendedPermissions.files);
+        CHECK(n.settings().defaultPermissions.view && n.settings().defaultPermissions.control);
+        n.update([](Settings& s) { s.defaultPermissions.files = true; });
+    }
+    CHECK(Config(fresh).settings().defaultPermissions.files);  // what the owner chose stays
+    // settings written up to 1.12.2 said "on" without having been asked: turned off once
+    const fs::path older = root / "config-old";
+    std::error_code ec;
+    fs::create_directories(older, ec);
+    const std::string json = "{\"settings\":{\"defaultPermissions\":{\"view\":true,\"control\":true,\"files\":true}}}";
+    CHECK(writeFileAtomic(older / "settings.json", json.data(), json.size()));
+    CHECK(!Config(older).settings().defaultPermissions.files);
+    CHECK(Config(older).settings().defaultPermissions.control);
     // a damaged settings file is set aside, not lost
     CHECK(writeFileAtomic(dir / "settings.json", "{ not json", 10));
     {
