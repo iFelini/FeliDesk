@@ -1,7 +1,9 @@
-// Small cross-cutting helpers: text encoding, files, time, Windows error handling.
+// Small cross-cutting helpers: text encoding, files, time, error handling.
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
 #include <wrl/client.h>
+#endif
 
 #include <cstdint>
 #include <filesystem>
@@ -13,7 +15,9 @@
 
 namespace fd {
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 using Bytes = std::vector<uint8_t>;
 namespace fs = std::filesystem;
 
@@ -34,10 +38,17 @@ int64_t unixSeconds();
 std::optional<Bytes> readFile(const fs::path& path, size_t maxSize = 16 * 1024 * 1024);
 bool writeFileAtomic(const fs::path& path, const void* data, size_t size);
 
+#ifdef _WIN32
 fs::path knownFolder(const GUID& id);
+#else
+// The user's folders on Linux: the XDG variables when set, else the usual places below $HOME.
+fs::path homeDir();
+fs::path xdgDir(const char* variable, const char* fallbackBelowHome);
+#endif
 fs::path exePath();
 std::string computerName();
 
+#ifdef _WIN32
 std::string hrText(HRESULT hr);
 class HrError : public std::runtime_error {
 public:
@@ -47,6 +58,7 @@ public:
 inline void checkHr(HRESULT hr, const char* what) {
     if (FAILED(hr)) throw HrError(what, hr);
 }
+#endif
 
 // A name given by the other side, made fit to be shown: one line, nothing invisible or able
 // to turn the writing around, at most `maxChars` characters.
@@ -57,5 +69,10 @@ std::string cleanName(std::string_view text, size_t maxChars);
 std::optional<fs::path> safeJoin(const fs::path& base, std::string_view relative);
 // Returns `wanted` or "name (2).ext" style variants until one does not exist.
 fs::path uniquePath(const fs::path& wanted);
+#ifndef _WIN32
+fs::path picturesFolder();  // the user's folder for pictures, as the desktop sets it
+#endif
 
 }  // namespace fd
+
+#include "core/compat.h"

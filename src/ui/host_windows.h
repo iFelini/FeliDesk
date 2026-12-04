@@ -1,6 +1,8 @@
 // Windows shown on the controlled computer: the incoming connection request and the
 // always visible session indicator.
 #pragma once
+#include <climits>
+
 #include "session/host_session.h"
 #include "ui/panels.h"
 
@@ -59,6 +61,15 @@ public:
     const std::shared_ptr<HostSession>& session() const { return session_; }
     // Tests draw it outside the screen, where it is not normally allowed.
     void unconfined() { confined_ = false; }
+#ifndef _WIN32
+    void tick() { updateMarks(); }  // the names beside the pointers follow them (Windows has a timer)
+
+protected:
+    bool acceptsDrop() override;  // files dragged onto the island (Windows: a message of the window)
+    void onDrop(const std::vector<std::wstring>& paths) override;
+
+public:
+#endif
 
 protected:
     void draw(Ui& ui) override;

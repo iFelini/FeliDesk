@@ -67,6 +67,7 @@ struct Settings {
     bool playAudio = true;
     bool syncClipboard = true;
     bool physicalKeys = false;  // send key positions even if the two layouts differ
+    bool pictureAtOnce = true;  // Windows: show the remote picture without waiting for the screen (may cut)
 
     std::string downloadDir;
     std::string sharedFolder;  // what the "shared folder" permission opens; empty = none

@@ -18,6 +18,8 @@ struct Scenario {
     int busySeconds = 10;       // how long the window is dragged, between two quiet spells
     double lossPercent = 0;     // packets lost at random on the way to the viewer
     int congestionModule = -1;  // SCTP's, -1 for FeliDesk's own
+    int quietSeconds = 2;       // before the dragging; 0: the picture moves from the very start
+    size_t keyKb = 0;           // size of a key frame; 0: from the rate
 };
 
 struct Result {
@@ -28,6 +30,8 @@ struct Result {
     double fps = 0, mbps = 0;
     double lateShare = 0;  // frames that took longer than 250 ms
     int keyRequests = 0;
+    double firstPictureMs = -1;  // from the connection open to the first key frame whole at the viewer
+    int keyFrames = 0;           // key frames sent in the whole run
 };
 
 Result run(const Scenario& scenario);

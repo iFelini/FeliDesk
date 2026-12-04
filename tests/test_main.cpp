@@ -15,6 +15,7 @@
 #include <ws2tcpip.h>
 
 #include <bcrypt.h>
+#include <dxgi1_5.h>
 #include <knownfolders.h>
 #include <mmsystem.h>
 #include <objbase.h>
@@ -461,6 +462,388 @@ void testCodec() {
             std::printf("    adapter %ls: %s\n", desc.Description, e.what());
         }
     }
+}
+
+// Key frames come only when asked for: one that comes by itself is a burst of hundreds of KB that
+// holds up the pictures behind it.
+void testKeySpacing() {
+    const auto device = video::createDevice();
+    constexpr int w = 1920, h = 1080, count = 300;
+    auto source = video::createTexture(device.device.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                       D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    auto nv12 = video::createTexture(device.device.Get(), w, h, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET);
+    video::Converter converter(device);
+    std::vector<uint32_t> pixels(w * h);
+    for (const auto& [hardware, changing] : {std::pair{true, false}, std::pair{true, true}, std::pair{false, true}}) {
+        video::EncoderConfig config;
+        config.width = w;
+        config.height = h;
+        config.fps = 60;
+        config.allowHardware = hardware;
+        config.bitrate = 10'000'000;
+        auto encoder = video::VideoEncoder::create(device, config);
+        std::string keys;
+        int unasked = 0, out = 0;
+        for (int i = 0; i < count; ++i) {
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    pixels[y * w + x] = 0xFF000000u | (((x + i * 8) & 255) << 16) | (((y + i) & 255) << 8) | 64;
+            device.context->UpdateSubresource(source.Get(), 0, nullptr, pixels.data(), w * 4, 0);
+            converter.toNv12(source.Get(), nv12.Get());
+            if (changing && i % 20 == 10) encoder->setBitrate(i % 40 == 10 ? 8'000'000 : 12'000'000);
+            std::vector<video::EncodedFrame> frames;
+            CHECK(encoder->encode(nv12.Get(), 1000000 + i * 16667, i == 0, frames));
+            for (const auto& f : frames) {
+                if (f.keyFrame) {
+                    keys += " " + std::to_string(out) + "(" + std::to_string(f.data.size() / 1024) + " KB)";
+                    unasked += out != 0;
+                }
+                ++out;
+            }
+        }
+        std::printf("    %s, bitrate %s: %d pictures, key frames at%s\n", encoder->name().c_str(),
+                    changing ? "changed every 20 pictures" : "steady", out, keys.c_str());
+        CHECK(unasked == 0);
+    }
+}
+
+// What each stage of a picture costs on this computer's GPU, from the colours there to the colours
+// here, without showing anything: pictures spaced like a real stream, so the GPU is as awake as it
+// would be. The decoder must give every picture back at once: one held back is a frame of delay.
+void testLatencyChain() {
+    const auto there = video::createDevice();
+    const auto here = video::createDevice();
+    auto pause = [](uint64_t until) {
+        while (steadyUs() < until) Sleep(1);
+    };
+    auto wait = [](const video::Device& d) {  // until the GPU has done what it was told
+        D3D11_QUERY_DESC q{D3D11_QUERY_EVENT, 0};
+        ComPtr<ID3D11Query> query;
+        d.device->CreateQuery(&q, &query);
+        d.context->End(query.Get());
+        d.context->Flush();
+        BOOL done = FALSE;
+        while (d.context->GetData(query.Get(), &done, sizeof done, 0) == S_FALSE) SwitchToThread();
+    };
+    auto middle = [](std::vector<double> v, double where) {
+        if (v.empty()) return -1.0;
+        std::sort(v.begin(), v.end());
+        return v[std::min(v.size() - 1, static_cast<size_t>(v.size() * where))];
+    };
+    timeBeginPeriod(1);
+    for (const auto& [w, h] : {std::pair{1920, 1080}, std::pair{2560, 1440}}) {
+        for (const int fps : {60, 120}) {
+            video::EncoderConfig config;
+            config.width = w;
+            config.height = h;
+            config.fps = fps;
+            config.bitrate = static_cast<int>(w * h * 60 * 0.085);
+            auto encoder = video::VideoEncoder::create(there, config);
+            std::vector<ComPtr<ID3D11Texture2D>> sources;
+            std::vector<uint32_t> pixels(static_cast<size_t>(w) * h);
+            for (int s = 0; s < 8; ++s) {  // blocks of "text" that move: a picture with detail
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x) {
+                        const unsigned cell = ((x + s * 24) / 9) * 2654435761u ^ ((y / 16) * 40503u);
+                        const bool ink = (cell >> 7 & 1) && (x + s * 24) % 9 < 6 && y % 16 < 11;
+                        pixels[static_cast<size_t>(y) * w + x] = ink ? 0xFFD8D8E0u : 0xFF201A28u + ((y / 200) << 4);
+                    }
+                sources.push_back(video::createTexture(there.device.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                       D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE));
+                there.context->UpdateSubresource(sources.back().Get(), 0, nullptr, pixels.data(), w * 4, 0);
+            }
+            auto nv12 = video::createTexture(there.device.Get(), w, h, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET);
+            video::Converter colours(there), back(here);
+            auto decoder = video::VideoDecoder::create(here, Codec::H264, w, h);
+            auto copy = video::createTexture(here.device.Get(), w, h, DXGI_FORMAT_NV12,
+                                             D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+            auto screen = video::createTexture(here.device.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                               D3D11_BIND_RENDER_TARGET);
+            std::vector<double> encode, decode, draw, all;
+            int held = 0, sent = 0, shown = 0;
+            uint64_t due = steadyUs();
+            for (int i = 0; i < 240; ++i) {
+                due += 1'000'000 / fps;
+                pause(due);
+                const uint64_t start = steadyUs();
+                colours.toNv12(sources[i % sources.size()].Get(), nv12.Get());
+                std::vector<video::EncodedFrame> frames;
+                CHECK(encoder->encode(nv12.Get(), 1000000 + i * 16667, i == 0, frames));
+                const uint64_t encoded = steadyUs();
+                bool current = false;
+                for (const auto& f : frames) {
+                    ++sent;
+                    decoder->decode(f.data.data(), f.data.size(), f.timestampUs, [&](const video::DecodedImage& img) {
+                        const uint64_t decoded = steadyUs();
+                        D3D11_BOX box{static_cast<UINT>(img.visible.left), static_cast<UINT>(img.visible.top), 0,
+                                      static_cast<UINT>(img.visible.right), static_cast<UINT>(img.visible.bottom), 1};
+                        here.context->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, img.texture, img.subresource, &box);
+                        RECT all2{0, 0, w, h};
+                        const float bg[4] = {0, 0, 0, 1};
+                        back.toRgb(copy.Get(), all2, screen.Get(), all2, bg);
+                        wait(here);
+                        ++shown;
+                        current = img.timestampUs == f.timestampUs;
+                        held += !current;
+                        if (i >= 60 && current) {
+                            encode.push_back((encoded - start) / 1000.0);
+                            decode.push_back((decoded - encoded) / 1000.0);
+                            draw.push_back((steadyUs() - decoded) / 1000.0);
+                            all.push_back((steadyUs() - start) / 1000.0);
+                        }
+                    });
+                }
+            }
+            std::printf("    %dx%d at %d: colours+encoding %.2f/%.2f ms, decoding %.2f/%.2f, drawing %.2f/%.2f, all "
+                        "%.2f/%.2f (median/95%%); %d encoded, %d shown, %d held back, decoder %s\n",
+                        w, h, fps, middle(encode, .5), middle(encode, .95), middle(decode, .5), middle(decode, .95),
+                        middle(draw, .5), middle(draw, .95), middle(all, .5), middle(all, .95), sent, shown, held,
+                        decoder->hardware() ? "hardware" : "software");
+            CHECK(sent >= 230);
+            CHECK(held <= 1);
+        }
+    }
+    timeEndPeriod(1);
+}
+
+// How long a drawn picture takes to reach the screen, for the ways a window can hand it over. It
+// shows a dim window for a few seconds (the whole screen for the last ones): only with --perf.
+void testPresentLatency() {
+    if (!gPerfSeconds) {
+        std::printf("    skipped (it shows a window: run with --perf SECONDS)\n");
+        return;
+    }
+    const auto device = video::createDevice();
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory;
+    REQUIRE(SUCCEEDED(device.device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+            SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory))));
+    BOOL tearing = FALSE;
+    ComPtr<IDXGIFactory5> five;
+    if (SUCCEEDED(factory.As(&five)))
+        five->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing);
+    std::printf("    tearing allowed by the system: %s\n", tearing ? "yes" : "no");
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"FeliDeskTestPresent";
+    RegisterClassW(&wc);
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    auto ticks = [] {
+        LARGE_INTEGER t;
+        QueryPerformanceCounter(&t);
+        return t.QuadPart;
+    };
+    timeBeginPeriod(1);
+    for (const bool whole : {false, true}) {
+        for (const int way : {0, 1, 2}) {  // composed pictures in turn; one that may tear; with a queue of one too
+            if (way >= 1 && !tearing) continue;
+            const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+            const int w = whole ? sw : 640, h = whole ? sh : 360;
+            HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
+                                          L"FeliDesk test", WS_POPUP, whole ? 0 : sw - w - 40, whole ? 0 : sh - h - 80,
+                                          w, h, nullptr, nullptr, wc.hInstance, nullptr);
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            desc.Width = w;
+            desc.Height = h;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            desc.BufferCount = 2;
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            desc.Scaling = DXGI_SCALING_NONE;
+            if (way == 2) desc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            if (way >= 1) desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+            ComPtr<IDXGISwapChain1> swap;
+            REQUIRE(SUCCEEDED(factory->CreateSwapChainForHwnd(device.device.Get(), window, &desc, nullptr, nullptr, &swap)));
+            HANDLE ready = nullptr;
+            ComPtr<IDXGISwapChain2> two;
+            if (way == 2 && SUCCEEDED(swap.As(&two))) {
+                two->SetMaximumFrameLatency(1);
+                ready = two->GetFrameLatencyWaitableObject();
+            }
+            std::map<UINT, LONGLONG> given;
+            std::vector<double> shown, held;
+            UINT last = 0;
+            const int frames = 60 * std::clamp(gPerfSeconds, 2, 6);
+            uint64_t due = steadyUs();
+            for (int i = 0; i < frames; ++i) {
+                due += 16667 + (i % 7) * 211 - 633;  // never in step with the screen
+                while (steadyUs() < due) {
+                    MSG m;
+                    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+                    DXGI_FRAME_STATISTICS s{};
+                    if (SUCCEEDED(swap->GetFrameStatistics(&s)) && s.PresentCount != last) {
+                        last = s.PresentCount;
+                        const auto found = given.find(last);
+                        if (found != given.end() && i > 30)
+                            shown.push_back((s.SyncQPCTime.QuadPart - found->second) * 1000.0 / frequency.QuadPart);
+                    }
+                    Sleep(1);
+                }
+                const LONGLONG start = ticks();
+                if (ready) WaitForSingleObject(ready, 100);
+                ComPtr<ID3D11Texture2D> back;
+                ComPtr<ID3D11RenderTargetView> view;
+                if (FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&back))) ||
+                    FAILED(device.device->CreateRenderTargetView(back.Get(), nullptr, &view)))
+                    break;
+                const float shade = 0.08f + (i % 60) * 0.001f;
+                const float colour[4] = {shade, shade, shade + 0.03f, 1};
+                device.context->ClearRenderTargetView(view.Get(), colour);
+                const LONGLONG at = ticks();
+                DXGI_PRESENT_PARAMETERS params{};
+                swap->Present1(0, way >= 1 ? DXGI_PRESENT_ALLOW_TEARING : 0, &params);
+                held.push_back((ticks() - start) * 1000.0 / frequency.QuadPart);
+                UINT id = 0;
+                if (SUCCEEDED(swap->GetLastPresentCount(&id))) given[id] = at;
+            }
+            auto middle = [](std::vector<double> v, double where) {
+                if (v.empty()) return -999.0;
+                std::sort(v.begin(), v.end());
+                return v[std::min(v.size() - 1, static_cast<size_t>(v.size() * where))];
+            };
+            DXGI_FRAME_STATISTICS_MEDIA media{};
+            ComPtr<IDXGISwapChainMedia> composed;
+            int mode = -1;
+            if (SUCCEEDED(swap.As(&composed)) && SUCCEEDED(composed->GetFrameStatisticsMedia(&media)))
+                mode = static_cast<int>(media.CompositionMode);
+            std::printf("    %s, %s: to the screen %.2f/%.2f ms (median/95%%, %zu pictures), handing over %.2f/%.2f ms, "
+                        "shown %s\n",
+                        whole ? "whole screen" : "window",
+                        way == 0 ? "in turn" : way == 1 ? "may tear" : "may tear, queue of one", middle(shown, .5),
+                        middle(shown, .95), shown.size(), middle(held, .5), middle(held, .95),
+                        mode == DXGI_FRAME_PRESENTATION_MODE_COMPOSED ? "through the compositor"
+                        : mode == DXGI_FRAME_PRESENTATION_MODE_OVERLAY ? "on an overlay plane"
+                        : mode == DXGI_FRAME_PRESENTATION_MODE_NONE ? "directly" : "(unknown)");
+            CHECK(!held.empty());
+            if (ready) CloseHandle(ready);
+            swap.Reset();
+            device.context->ClearState();
+            device.context->Flush();
+            DestroyWindow(window);
+        }
+    }
+    timeEndPeriod(1);
+}
+
+// What a change on this screen takes to leave as a picture when it comes right after another one,
+// as typing does: found by looking inside the pictures sent. It shows a small square: only with --perf.
+void testChangeToSend() {
+    if (!gPerfSeconds) {
+        std::printf("    skipped (it shows a small window: run with --perf SECONDS)\n");
+        return;
+    }
+    const auto monitors = video::enumerateMonitors();
+    REQUIRE(!monitors.empty());
+    const RECT screen = monitors[0].rect;
+    constexpr int side = 96;
+    const int left = screen.right - side - 24, top = screen.top + 24;
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"FeliDeskTestSquare";
+    RegisterClassW(&wc);
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"",
+                                  WS_POPUP, left, top, side, side, nullptr, nullptr, wc.hInstance, nullptr);
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    auto serve = [](uint64_t until) {
+        do {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            Sleep(1);
+        } while (steadyUs() < until);
+    };
+    auto paint = [&](bool light) {
+        HDC dc = GetDC(window);
+        RECT all{0, 0, side, side};
+        HBRUSH brush = CreateSolidBrush(light ? RGB(200, 200, 200) : RGB(40, 40, 40));
+        FillRect(dc, &all, brush);
+        DeleteObject(brush);
+        ReleaseDC(window, dc);
+        GdiFlush();
+    };
+    for (const int fps : {60, 120, 144}) {
+        struct Sent {
+            video::EncodedFrame frame;
+            uint64_t at;
+            int width, height;
+        };
+        std::mutex mutex;
+        std::vector<Sent> sent;
+        std::vector<std::pair<uint64_t, bool>> painted;
+        timeBeginPeriod(1);
+        paint(false);
+        serve(steadyUs() + 300000);
+        {
+            video::HostPipeline::Callbacks callbacks;
+            callbacks.frame = [&](const video::EncodedFrame& f, int w, int h, Codec, uint64_t) {
+                std::lock_guard lock(mutex);
+                sent.push_back({f, steadyUs(), w, h});
+                return static_cast<uint32_t>(sent.size());
+            };
+            video::StreamSettings settings;
+            settings.fps = fps;
+            video::HostPipeline pipeline(settings, callbacks);
+            serve(steadyUs() + 1500000);
+            bool light = false;
+            for (int i = 0; i < 25 * std::clamp(gPerfSeconds, 2, 10); ++i) {
+                light = !light;
+                paint(light);
+                painted.push_back({steadyUs(), light});
+                serve(steadyUs() + 45000 + (i * 7919 % 90) * 1000);  // 45 to 135 ms later
+            }
+            serve(steadyUs() + 300000);
+        }
+        REQUIRE(!sent.empty());
+        const auto device = video::createDevice();
+        auto decoder = video::VideoDecoder::create(device, Codec::H264, sent[0].width, sent[0].height);
+        std::vector<std::pair<uint64_t, bool>> seen;  // when each picture left, and what the square showed in it
+        ComPtr<ID3D11Texture2D> staging;
+        for (const auto& s : sent) {
+            decoder->decode(s.frame.data.data(), s.frame.data.size(), s.frame.timestampUs, [&](const video::DecodedImage& img) {
+                D3D11_TEXTURE2D_DESC d{};
+                img.texture->GetDesc(&d);
+                if (!staging) {
+                    d.ArraySize = 1;
+                    d.MipLevels = 1;
+                    d.BindFlags = 0;
+                    d.MiscFlags = 0;
+                    d.Usage = D3D11_USAGE_STAGING;
+                    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    device.device->CreateTexture2D(&d, nullptr, &staging);
+                }
+                device.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, img.texture, img.subresource, nullptr);
+                D3D11_MAPPED_SUBRESOURCE map{};
+                if (FAILED(device.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return;
+                const int x = (left - screen.left + side / 2) * s.width / (screen.right - screen.left);
+                const int y = (top - screen.top + side / 2) * s.height / (screen.bottom - screen.top);
+                const uint8_t luma = static_cast<const uint8_t*>(map.pData)[static_cast<size_t>(y) * map.RowPitch + x];
+                seen.push_back({s.at, luma > 110});
+                device.context->Unmap(staging.Get(), 0);
+            });
+        }
+        std::vector<double> delays;
+        for (const auto& [at, light] : painted)
+            for (const auto& [left_, shows] : seen)
+                if (left_ >= at && shows == light) {
+                    if (left_ - at < 100000) delays.push_back((left_ - at) / 1000.0);
+                    break;
+                }
+        std::sort(delays.begin(), delays.end());
+        REQUIRE(!delays.empty());
+        const double seconds = (sent.back().at - sent.front().at) / 1e6;
+        std::printf("    at %d: change to picture leaving: %.1f ms median, %.1f at 95%%, %.1f worst (%zu of %zu changes found; "
+                    "%.0f pictures per second sent)\n",
+                    fps, delays[delays.size() / 2], delays[delays.size() * 95 / 100], delays.back(), delays.size(),
+                    painted.size(), sent.size() / seconds);
+        CHECK(delays.size() > painted.size() * 9 / 10);
+    }
+    DestroyWindow(window);
+    timeEndPeriod(1);
 }
 
 void testAudio() {
@@ -3111,6 +3494,9 @@ void testAudioView() {
     pump(500);
     const bool multi = v->snapshot().monitors.size() > 1;
     const float bar = width / 2 - (8 + (11 + (multi ? 1 : 0)) * 42 + 2 * 13 + 2 + 52 + 8) / 2.0f;
+    click(bar + 8 + (multi ? 2 : 1) * 42 + 18, 36);  // the video quality button
+    shot(L"quality-popup.png");
+    click(bar + 8 + (multi ? 2 : 1) * 42 + 18, 36);
     click(bar + 8 + (multi ? 3 : 2) * 42 + 18, 36);  // the volume button
     shot(L"audio-closed.png");
     click(width / 2, 188);  // "application mixer"
@@ -3412,6 +3798,40 @@ void testCongestion() {
                 CHECK(lossy || r.pingP95Ms < 400);
             }
         }
+    }
+}
+
+// How a session begins on a narrow line: the picture moves from the start and the first key frame
+// is a large one. When it is there, how late what follows is, and how many key frames it took.
+void testFirstPicture() {
+    if (!gNet) {
+        std::printf("    skipped (run with --net; takes a few minutes of local traffic)\n");
+        return;
+    }
+    struct Line {
+        const char* name;
+        double mbps;
+        int delayMs;
+        double loss;
+    };
+    const Line lines[] = {{"50 Mbit/s, 4 ms", 50, 2, 0},
+                          {"8 Mbit/s, 60 ms, perdite 2%", 8, 30, 2},
+                          {"3 Mbit/s, 60 ms", 3, 30, 0},
+                          {"1,5 Mbit/s, 80 ms", 1.5, 40, 0}};
+    std::printf("    %-30s %9s %8s %8s %6s %9s %7s\n", "linea", "prima", "mediana", "p95", "fps", "richieste", "chiave");
+    for (const Line& line : lines) {
+        netsim::Scenario s;
+        s.mbps = line.mbps;
+        s.delayMs = line.delayMs;
+        s.lossPercent = line.loss;
+        s.quietSeconds = 0;
+        s.keyKb = 250;
+        const netsim::Result r = netsim::run(s);
+        REQUIRE(r.connected);
+        std::printf("    %-30s %7.0fms %6.0fms %6.0fms %6.1f %9d %7d\n", line.name, r.firstPictureMs, r.medianMs,
+                    r.p95Ms, r.fps, r.keyRequests, r.keyFrames);
+        std::fflush(stdout);
+        CHECK(r.firstPictureMs >= 0);
     }
 }
 
@@ -3918,6 +4338,10 @@ int wmain(int argc, wchar_t** argv) {
         {"audit", testAudit},
         {"png", testImage},
         {"video-codec", testCodec},
+        {"key-spacing", testKeySpacing},
+        {"latency-chain", testLatencyChain},
+        {"present-latency", testPresentLatency},
+        {"change-to-send", testChangeToSend},
         {"audio", testAudio},
         {"app-audio", testAppAudio},
         {"mixer-sound", testMixerSound},
@@ -3937,6 +4361,7 @@ int wmain(int argc, wchar_t** argv) {
         {"remote-policy", testRemotePolicy},
         {"rate-control", testRateControl},
         {"congestion", testCongestion},
+        {"first-picture", testFirstPicture},
         {"owner-mouse", testOwnerMouse},
         {"owner-session", testOwnerSession},
         {"owner-views", testOwnerViews},

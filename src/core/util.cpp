@@ -1,14 +1,27 @@
 #include "core/util.h"
 
+#ifdef _WIN32
 #include <knownfolders.h>
 #include <shlobj.h>
 #include <wincrypt.h>
+#else
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
 #include <cwctype>
 
 namespace fd {
+
+#ifdef _WIN32
 
 std::wstring widen(std::string_view s) {
     if (s.empty()) return {};
@@ -54,6 +67,116 @@ std::optional<Bytes> base64Decode(std::string_view text) {
     return out;
 }
 
+#else  // ---- Linux and other POSIX systems: wchar_t holds one Unicode code point ----
+
+std::wstring widen(std::string_view s) {
+    std::wstring out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const auto b = static_cast<unsigned char>(s[i]);
+        uint32_t cp = 0xFFFD;
+        size_t len = 1;
+        if (b < 0x80) {
+            cp = b;
+        } else if (b >= 0xC2 && b <= 0xF4) {
+            const size_t need = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : 1;
+            uint32_t v = b & (0x3F >> need);
+            bool good = i + need < s.size();  // the continuation bytes must all be there
+            for (size_t k = 1; good && k <= need; ++k) {
+                const auto c = static_cast<unsigned char>(s[i + k]);
+                if ((c & 0xC0) != 0x80) good = false;
+                v = (v << 6) | (c & 0x3F);
+            }
+            // reject overlong forms, surrogates and values beyond Unicode
+            const uint32_t least = need == 1 ? 0x80 : need == 2 ? 0x800 : 0x10000;
+            if (good && v >= least && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF)) {
+                cp = v;
+                len = need + 1;
+            }
+        }
+        out.push_back(static_cast<wchar_t>(cp));
+        i += len;
+    }
+    return out;
+}
+
+std::string narrow(std::wstring_view w) {
+    std::string out;
+    out.reserve(w.size());
+    for (wchar_t c : w) {
+        uint32_t cp = static_cast<uint32_t>(c);
+        if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) cp = 0xFFFD;
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+// File names on Linux are bytes: they are kept as they are, whatever they hold.
+std::string pathUtf8(const fs::path& p) { return p.string(); }
+fs::path utf8Path(std::string_view s) { return fs::path(std::string(s)); }
+
+namespace {
+constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+}
+
+std::string base64Encode(const void* data, size_t size) {
+    auto p = static_cast<const uint8_t*>(data);
+    std::string out;
+    out.reserve((size + 2) / 3 * 4);
+    for (size_t i = 0; i < size; i += 3) {
+        const uint32_t v = (uint32_t(p[i]) << 16) | (i + 1 < size ? uint32_t(p[i + 1]) << 8 : 0) |
+                           (i + 2 < size ? uint32_t(p[i + 2]) : 0);
+        out.push_back(kB64[(v >> 18) & 63]);
+        out.push_back(kB64[(v >> 12) & 63]);
+        out.push_back(i + 1 < size ? kB64[(v >> 6) & 63] : '=');
+        out.push_back(i + 2 < size ? kB64[v & 63] : '=');
+    }
+    return out;
+}
+
+std::optional<Bytes> base64Decode(std::string_view text) {
+    Bytes out;
+    out.reserve(text.size() / 4 * 3);
+    uint32_t acc = 0;
+    int bits = 0, pad = 0, chars = 0;
+    for (char ch : text) {
+        if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') continue;
+        if (ch == '=') {
+            ++pad;
+            continue;
+        }
+        if (pad) return std::nullopt;  // nothing may follow the padding
+        const char* at = ch ? std::strchr(kB64, ch) : nullptr;
+        if (!at) return std::nullopt;
+        acc = (acc << 6) | static_cast<uint32_t>(at - kB64);
+        bits += 6;
+        ++chars;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<uint8_t>((acc >> bits) & 0xFF));
+        }
+    }
+    if (pad > 2 || (chars % 4 == 1) || (pad && (chars + pad) % 4 != 0)) return std::nullopt;
+    return out;
+}
+
+#endif
+
 std::string hexEncode(const void* data, size_t size) {
     static const char* d = "0123456789abcdef";
     auto p = static_cast<const uint8_t*>(data);
@@ -66,6 +189,7 @@ std::string hexEncode(const void* data, size_t size) {
     return out;
 }
 
+#ifdef _WIN32
 uint64_t steadyUs() {
     static const LONGLONG freq = [] {
         LARGE_INTEGER f;
@@ -76,12 +200,21 @@ uint64_t steadyUs() {
     QueryPerformanceCounter(&c);
     return static_cast<uint64_t>(c.QuadPart / freq * 1000000 + (c.QuadPart % freq) * 1000000 / freq);
 }
+#else
+uint64_t steadyUs() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<uint64_t>(t.tv_sec) * 1000000ull + static_cast<uint64_t>(t.tv_nsec) / 1000;
+}
+#endif
 
 uint64_t steadyMs() { return steadyUs() / 1000; }
 
 int64_t unixSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+#ifdef _WIN32
 
 std::optional<Bytes> readFile(const fs::path& path, size_t maxSize) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -153,6 +286,74 @@ std::string hrText(HRESULT hr) {
     return out;
 }
 
+#else
+
+std::optional<Bytes> readFile(const fs::path& path, size_t maxSize) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    struct stat st{};
+    std::optional<Bytes> result;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && static_cast<uint64_t>(st.st_size) <= maxSize) {
+        Bytes b(static_cast<size_t>(st.st_size));
+        size_t got = 0;
+        while (got < b.size()) {
+            const ssize_t n = ::read(fd, b.data() + got, b.size() - got);
+            if (n <= 0) break;
+            got += static_cast<size_t>(n);
+        }
+        if (got == b.size()) result = std::move(b);
+    }
+    ::close(fd);
+    return result;
+}
+
+bool writeFileAtomic(const fs::path& path, const void* data, size_t size) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    fs::path tmp = path;
+    tmp += ".tmp";
+    // 0600: what is stored here (keys, settings) is for the owner only
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    bool ok = true;
+    auto p = static_cast<const uint8_t*>(data);
+    size_t done = 0;
+    while (ok && done < size) {
+        const ssize_t n = ::write(fd, p + done, size - done);
+        if (n <= 0) ok = false;
+        else done += static_cast<size_t>(n);
+    }
+    ok = ::fsync(fd) == 0 && ok;
+    ok = ::close(fd) == 0 && ok;
+    if (ok) ok = ::rename(tmp.c_str(), path.c_str()) == 0;
+    if (!ok) ::unlink(tmp.c_str());
+    return ok;
+}
+
+fs::path homeDir() {
+    if (const char* h = std::getenv("HOME"); h && *h) return fs::path(h);
+    return fs::path("/tmp");
+}
+
+fs::path xdgDir(const char* variable, const char* fallbackBelowHome) {
+    if (const char* v = std::getenv(variable); v && v[0] == '/') return fs::path(v);
+    return homeDir() / fallbackBelowHome;
+}
+
+fs::path exePath() {
+    char buf[PATH_MAX];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof buf - 1);
+    return n > 0 ? fs::path(std::string(buf, static_cast<size_t>(n))) : fs::path();
+}
+
+std::string computerName() {
+    char buf[256]{};
+    if (::gethostname(buf, sizeof buf - 1) != 0 || !buf[0]) return "PC";
+    return buf;
+}
+
+#endif
+
 namespace {
 // Characters that are not seen but change what is read: line breaks and other controls, and
 // those that turn the writing direction around ("photo<mark>gnp.exe" reads "photoexe.png").
@@ -219,10 +420,10 @@ fs::path uniquePath(const fs::path& wanted) {
     if (!fs::exists(wanted, ec)) return wanted;
     fs::path stem = wanted.stem(), ext = wanted.extension();
     for (int i = 2; i < 10000; ++i) {
-        fs::path candidate = wanted.parent_path() / (stem.native() + L" (" + std::to_wstring(i) + L")" + ext.native());
+        fs::path candidate = wanted.parent_path() / (stem.native() + fs::path(L" (" + std::to_wstring(i) + L")").native() + ext.native());
         if (!fs::exists(candidate, ec)) return candidate;
     }
-    return wanted.parent_path() / (stem.native() + L" " + std::to_wstring(steadyUs()) + ext.native());
+    return wanted.parent_path() / (stem.native() + fs::path(L" " + std::to_wstring(steadyUs())).native() + ext.native());
 }
 
 }  // namespace fd

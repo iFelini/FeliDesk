@@ -30,6 +30,9 @@ private:
     std::map<std::string, float> gains_;
     std::atomic<bool> mixing_{false};
     std::atomic<bool> stop_{false};
+#ifndef _WIN32
+    bool captureReported_ = false;  // a failure to capture is logged once
+#endif
     std::thread thread_;
 };
 

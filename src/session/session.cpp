@@ -144,7 +144,11 @@ std::string SessionBase::folderName() const {
     if (who.empty()) who = widen(peerId_);
     std::tm local{};
     const time_t now = static_cast<time_t>(unixSeconds());
+#ifdef _WIN32
     localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
     wchar_t when[32];
     wcsftime(when, 32, L"%Y-%m-%d %H.%M.%S", &local);
     const std::string name = narrow(std::wstring(when) + L" - " + who);

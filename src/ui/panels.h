@@ -7,7 +7,9 @@
 #include "ui/widgets.h"
 #include "ui/window.h"
 
+#ifdef _WIN32
 #include <shellapi.h>  // HDROP; needs windows.h from the headers above
+#endif
 
 namespace fd::ui {
 
@@ -35,7 +37,9 @@ public:
     // The shared folder currently on screen, where dropped files should go; empty otherwise.
     std::string uploadTarget(const files::TransferManager& manager) const;
     // Paths dropped onto the window.
+#ifdef _WIN32
     static std::vector<std::wstring> droppedFiles(HDROP drop);
+#endif
 
 private:
     void sessionBanner(Ui& ui, const Rect& r, const std::shared_ptr<SessionBase>& session);

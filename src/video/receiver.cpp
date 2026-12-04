@@ -1,20 +1,12 @@
 #include "video/receiver.h"
 
-#include <objbase.h>
-
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 
 #include "core/log.h"
 
 namespace fd::video {
-namespace {
-constexpr uint64_t kGapTimeoutMs = 250;
-constexpr uint64_t kKeyRequestIntervalMs = 500;
-constexpr size_t kMaxPendingFrames = 240;
-// Far more than a line can have on its way, far less than 240 frames of the largest size.
-constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
-}  // namespace
 
 VideoReceiver::VideoReceiver(std::function<void()> requestKeyFrame, std::function<void()> reportLoss,
                              std::function<void(uint32_t, uint64_t)> arrived)
@@ -28,28 +20,6 @@ VideoReceiver::~VideoReceiver() {
     if (thread_.joinable()) thread_.join();
 }
 
-void VideoReceiver::setOutput(const Device& device, std::function<void()> frameReady) {
-    {
-        std::lock_guard lock(outputMutex_);
-        device_ = device;
-        frameReady_ = std::move(frameReady);
-        ++outputGeneration_;
-    }
-    reset();
-}
-
-void VideoReceiver::clearOutput() {
-    std::lock_guard present(presentMutex_);  // waits for a picture being copied
-    std::lock_guard lock(outputMutex_);
-    frameReady_ = nullptr;
-    device_ = {};
-    ++outputGeneration_;
-    std::lock_guard front(frontMutex_);
-    textures_[0].Reset();
-    textures_[1].Reset();
-    front_ = -1;
-}
-
 void VideoReceiver::reset() {
     {
         std::lock_guard lock(mutex_);
@@ -58,7 +28,17 @@ void VideoReceiver::reset() {
         delivered_ = false;
         restart_ = true;
         lastKeyRequest_ = 0;
+        startedMs_ = steadyMs();
+        keyPartMs_ = 0;
+        otherFrames_ = false;
+        keyAsks_ = 0;
     }
+#ifndef _WIN32
+    {
+        std::lock_guard lock(ackMutex_);
+        ackedAny_ = false;  // a new connection numbers its frames anew
+    }
+#endif
     cv_.notify_all();
 }
 
@@ -78,7 +58,7 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         return;
     const size_t offset = static_cast<size_t>(h.chunk) * kVideoChunkPayload;
     if (payload != std::min(kVideoChunkPayload, h.frameBytes - offset)) return;
-    bool whole = false;
+    bool whole = false, confirm = true;
     {
         std::lock_guard lock(mutex_);
         bytes_ += size;
@@ -104,12 +84,64 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         f.have[h.chunk] = true;
         if (++f.received == h.chunks) {
             f.completedMs = steadyMs();
+            f.completedUs = steadyUs();
             whole = true;
+            if (needKey_ && !(h.flags & kVideoKeyFrame)) otherFrames_ = true;
+#ifndef _WIN32
+            // The sender paces itself on these confirmations. While decoding keeps up a frame is
+            // confirmed as it arrives; once frames pile up it is confirmed only when it has been
+            // decoded, so that the sender waits instead of making the pile (and the delay) grow.
+            confirm = readyAhead() <= 1;
+#endif
         }
+        if (h.flags & kVideoKeyFrame) keyPartMs_ = whole ? 0 : steadyMs();
     }
     cv_.notify_all();
-    if (whole && arrived_) arrived_(h.frameId, h.captureUs);
+#ifdef _WIN32
+    if (whole && confirm && arrived_) arrived_(h.frameId, h.captureUs);
+#else
+    if (whole && confirm) acknowledge(h.frameId, h.captureUs);
+#endif
 }
+
+bool VideoReceiver::keyWanted(uint64_t now) {
+    if (!needKey_) {
+        keyAsks_ = 0;
+        return false;
+    }
+    if (keyPartMs_ && now - keyPartMs_ < kKeyArrivingMs) return false;  // one is on its way
+    // At the start the sender makes one by itself: it gets time to arrive, unless frames that are
+    // no key frames show that it is not coming.
+    if (!otherFrames_ && !keyPartMs_ && now - startedMs_ < kKeyGraceMs) return false;
+    // each time in vain, the next wait is longer: a line that slow needs no more to carry
+    if (now - lastKeyRequest_ <= kKeyRequestIntervalMs << std::min(keyAsks_, 2)) return false;
+    lastKeyRequest_ = now;
+    ++keyAsks_;
+    return true;
+}
+
+#ifndef _WIN32
+int VideoReceiver::readyAhead() const {
+    if (needKey_) return 0;  // nothing waits for the decoder: it waits for the network
+    int count = 0;
+    for (uint32_t id = expected_;; ++id) {
+        const auto it = frames_.find(id);
+        if (it == frames_.end() || !it->second.complete()) return count;
+        ++count;
+    }
+}
+
+void VideoReceiver::acknowledge(uint32_t frame, uint64_t captureUs) {
+    if (!arrived_) return;
+    {
+        std::lock_guard lock(ackMutex_);
+        if (ackedAny_ && static_cast<int32_t>(frame - acked_) <= 0) return;
+        acked_ = frame;
+        ackedAny_ = true;
+    }
+    arrived_(frame, captureUs);
+}
+#endif
 
 // Called with mutex_ held. Picks the next decodable frame, if any.
 bool VideoReceiver::takeNext(Frame& out) {
@@ -146,50 +178,6 @@ bool VideoReceiver::takeNext(Frame& out) {
     return false;
 }
 
-void VideoReceiver::present(const DecodedImage& image) {
-    std::lock_guard presenting(presentMutex_);
-    Device device;
-    {
-        std::lock_guard lock(outputMutex_);
-        if (!frameReady_) return;
-        device = device_;
-    }
-    const UINT w = static_cast<UINT>(image.visible.right - image.visible.left) & ~1u;
-    const UINT h = static_cast<UINT>(image.visible.bottom - image.visible.top) & ~1u;
-    if (!w || !h) return;
-    const int back = front_ == 0 ? 1 : 0;
-    D3D11_TEXTURE2D_DESC desc{};
-    if (textures_[back]) textures_[back]->GetDesc(&desc);
-    ComPtr<ID3D11Device> owner;
-    if (textures_[back]) textures_[back]->GetDevice(&owner);
-    // the video processor only accepts input textures that carry the render target flag
-    if (!textures_[back] || desc.Width != w || desc.Height != h || owner.Get() != device.device.Get())
-        textures_[back] = createTexture(device.device.Get(), w, h, DXGI_FORMAT_NV12,
-                                        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
-    D3D11_BOX box{static_cast<UINT>(image.visible.left), static_cast<UINT>(image.visible.top), 0,
-                  static_cast<UINT>(image.visible.left) + w, static_cast<UINT>(image.visible.top) + h, 1};
-    device.context->CopySubresourceRegion(textures_[back].Get(), 0, 0, 0, 0, image.texture, image.subresource, &box);
-    {
-        std::lock_guard lock(frontMutex_);
-        front_ = back;
-        frontW_ = static_cast<int>(w);
-        frontH_ = static_cast<int>(h);
-    }
-    std::function<void()> ready;
-    {
-        std::lock_guard lock(outputMutex_);
-        ready = frameReady_;
-    }
-    if (ready) ready();
-}
-
-bool VideoReceiver::withFrame(const std::function<void(ID3D11Texture2D*, int, int)>& use) {
-    std::lock_guard lock(frontMutex_);
-    if (front_ < 0 || !textures_[front_]) return false;
-    use(textures_[front_].Get(), frontW_, frontH_);
-    return true;
-}
-
 size_t VideoReceiver::waitingBytes() {
     std::lock_guard lock(mutex_);
     size_t waiting = 0;
@@ -202,121 +190,6 @@ ReceiverStats VideoReceiver::stats() {
     ReceiverStats s = stats_;
     s.framesLost = lost_;
     return s;
-}
-
-void VideoReceiver::run() {
-    (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    std::unique_ptr<VideoDecoder> decoder;
-    uint64_t generation = 0;
-    int width = 0, height = 0;
-    Codec codec = Codec::H264;
-    uint64_t statStart = steadyMs(), statBytes = 0, decoded = 0, total = 0;
-    double decodeMs = 0, latency = -1;
-
-    while (!stop_) {
-        Frame frame;
-        bool have = false, wantKey = false;
-        {
-            std::unique_lock lock(mutex_);
-            // Sleep only if there is nothing to do: a frame completed while the previous one
-            // was being decoded has already signalled, and must not wait for the timeout.
-            have = !restart_ && takeNext(frame);
-            if (!have) cv_.wait_for(lock, std::chrono::milliseconds(20));
-            if (restart_) {
-                restart_ = false;
-                decoder.reset();
-            }
-            if (!have) have = takeNext(frame);
-            const uint64_t now = steadyMs();
-            if (needKey_ && !have && now - lastKeyRequest_ > kKeyRequestIntervalMs) {
-                lastKeyRequest_ = now;
-                wantKey = true;
-            }
-        }
-        if (wantKey && requestKey_) requestKey_();
-        // process every frame that is ready before sleeping again
-        while (have && !stop_) {
-            try {
-                Device device;
-                bool active;
-                {
-                    std::lock_guard lock(outputMutex_);
-                    device = device_;
-                    active = frameReady_ != nullptr;
-                    if (generation != outputGeneration_) {
-                        generation = outputGeneration_;
-                        decoder.reset();
-                    }
-                }
-                if (active) {
-                    const auto& h = frame.header;
-                    if (!decoder || h.width != width || h.height != height || static_cast<Codec>(h.codec) != codec) {
-                        if (!(h.flags & kVideoKeyFrame)) {
-                            std::lock_guard lock(mutex_);
-                            needKey_ = true;
-                            break;
-                        }
-                        width = h.width;
-                        height = h.height;
-                        codec = static_cast<Codec>(h.codec);
-                        decoder.reset();
-                        decoder = VideoDecoder::create(device, codec, width, height);
-                    }
-                    const uint64_t start = steadyUs();
-                    const bool ok = decoder->decode(frame.data.data(), frame.data.size(), h.captureUs,
-                                                    [&](const DecodedImage& image) {
-                                                        present(image);
-                                                        ++decoded;
-                                                        ++total;
-                                                        if (haveOffset_) {
-                                                            const double l = (static_cast<int64_t>(steadyUs()) +
-                                                                              clockOffset_ -
-                                                                              static_cast<int64_t>(image.timestampUs)) /
-                                                                             1000.0;
-                                                            if (l >= 0 && l < 60000)
-                                                                latency = latency < 0 ? l : latency * 0.9 + l * 0.1;
-                                                        }
-                                                    });
-                    const double ms = (steadyUs() - start) / 1000.0;
-                    decodeMs = decodeMs == 0 ? ms : decodeMs * 0.9 + ms * 0.1;
-                    if (!ok) {
-                        decoder.reset();
-                        std::lock_guard lock(mutex_);
-                        needKey_ = true;
-                        break;
-                    }
-                }
-            } catch (const std::exception& e) {
-                FD_ERROR("video decoding: {}", e.what());
-                decoder.reset();
-                std::lock_guard lock(mutex_);
-                needKey_ = true;
-                break;
-            }
-            std::lock_guard lock(mutex_);
-            have = takeNext(frame);
-        }
-        const uint64_t now = steadyMs();
-        if (now - statStart >= 1000) {
-            std::lock_guard lock(mutex_);
-            const double seconds = (now - statStart) / 1000.0;
-            stats_.width = width;
-            stats_.height = height;
-            stats_.codec = codec;
-            stats_.fps = decoded / seconds;
-            stats_.kbps = (bytes_ - statBytes) * 8.0 / 1000.0 / seconds;
-            stats_.decodeMs = decodeMs;
-            stats_.latencyMs = latency;
-            stats_.framesDecoded = total;
-            stats_.hardwareDecoder = decoder && decoder->hardware();
-            statBytes = bytes_;
-            statStart = now;
-            decoded = 0;
-        }
-    }
-    decoder.reset();
-    CoUninitialize();
 }
 
 }  // namespace fd::video

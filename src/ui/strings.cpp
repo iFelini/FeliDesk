@@ -1,10 +1,13 @@
 #include "ui/strings.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cwctype>
+#include <string_view>
 #include <ctime>
 
 #include "core/util.h"
+#include "ui/uicompat.h"
 
 namespace fd::ui {
 
@@ -18,7 +21,17 @@ void setLanguage(const std::string& code) {
     else if (code == "en")
         gItalian = false;
     else
+#ifdef _WIN32
         gItalian = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_ITALIAN;
+#else
+    {
+        // the language of the desktop: LC_ALL, LC_MESSAGES, LANG ("it_IT.UTF-8")
+        const char* l = std::getenv("LC_ALL");
+        if (!l || !*l) l = std::getenv("LC_MESSAGES");
+        if (!l || !*l) l = std::getenv("LANG");
+        gItalian = l && std::string_view(l).substr(0, 2) == "it";
+    }
+#endif
 }
 
 bool italian() { return gItalian; }

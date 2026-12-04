@@ -8,6 +8,7 @@
 
 #include "session/protocol.h"
 #include "video/d3d.h"
+#include "video/types.h"
 
 namespace fd::video {
 
@@ -18,12 +19,6 @@ struct EncoderConfig {
     int fps = 60;
     int bitrate = 8'000'000;
     bool allowHardware = true;
-};
-
-struct EncodedFrame {
-    Bytes data;  // Annex B
-    bool keyFrame = false;
-    uint64_t timestampUs = 0;
 };
 
 class VideoEncoder {

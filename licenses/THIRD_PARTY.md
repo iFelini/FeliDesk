@@ -28,6 +28,17 @@ codificatori forniti dai driver NVIDIA, AMD o Intel), audio (WASAPI), crittograf
 grafica (Direct3D 11, Direct2D, DirectWrite), notifiche (Windows Runtime) e immagini (WIC) sono quelli del sistema operativo:
 FeliDesk non distribuisce codec video e non richiede licenze di codec proprie.
 
+## Componenti di Linux
+
+Le descrizioni dei protocolli Wayland in `protocols/` (wlr-screencopy e wlr-virtual-pointer del progetto
+wlr-protocols; virtual-keyboard di wlroots) sono di Simon Ser, Andri Yngvason, Josef Gajdusek, Purism e altri,
+con licenza MIT: il testo è in testa a ciascun file. Si usano anche libwayland e libxkbcommon del sistema (MIT).
+
+La versione per Linux usa inoltre, dalle librerie installate nel sistema e **non distribuite** con
+FeliDesk: OpenH264 (video H.264, BSD-2-Clause), Cairo (LGPL-2.1 o MPL-1.1), FreeType (FTL o GPL-2.0),
+le librerie di X11 (MIT), il client di PulseAudio (LGPL-2.1+) e GLib (LGPL-2.1+). Le componenti della
+tabella sopra sono invece incluse nei programmi, anche su Linux (le scarica `scripts/fetch-deps.sh`).
+
 ## Font del design di riferimento
 
 Il riferimento grafico usa il font commerciale *Lufga*, che non è incluso: FeliDesk usa *Outfit*,

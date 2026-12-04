@@ -6,19 +6,10 @@
 #include <vector>
 
 #include "core/util.h"
+#include "ui/pointer_use.h"
 #include "video/capture.h"
 
 namespace fd::ui {
-
-inline constexpr float kFadedPointer = 0.45f;  // a pointer nobody is using
-
-// Which of the two uses the pointer of this computer, and whether right now. The times are
-// those of their latest use, 0 if never.
-struct PointerUse {
-    bool viewer = false;
-    bool moving = false;
-};
-PointerUse pointerUse(uint64_t now, uint64_t ownerUsed, uint64_t viewerUsed);
 
 // FeliDesk's arrow as a pointer picture `size` pixels wide, its tip on the hot spot.
 video::CursorState arrowShape(uint32_t fill, uint32_t outline, int size);

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/util.h"
+#include "video/types.h"
 
 namespace fd::video {
 
@@ -21,15 +22,15 @@ struct Device {
 // adapter == nullptr selects the default hardware adapter (WARP if there is none).
 Device createDevice(IDXGIAdapter1* adapter = nullptr);
 
-struct MonitorInfo {
-    int index = 0;
-    std::string name;       // friendly name
-    std::wstring device;    // "\\.\DISPLAY1"
-    RECT rect{};            // desktop coordinates, physical pixels
-    bool primary = false;
-    int rotation = 0;       // 0, 90, 180, 270
-    int width() const { return rect.right - rect.left; }
-    int height() const { return rect.bottom - rect.top; }
+// While one of these lives, the little GPU work this program asks for (colours, encoding, drawing
+// the picture) goes ahead of what a busy program, a game or a render, has queued: without it every
+// picture waits behind theirs. Several may live at once.
+class GpuHurry {
+public:
+    explicit GpuHurry(const Device& device);
+    ~GpuHurry();
+    GpuHurry(const GpuHurry&) = delete;
+    GpuHurry& operator=(const GpuHurry&) = delete;
 };
 
 std::vector<MonitorInfo> enumerateMonitors();

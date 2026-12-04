@@ -3,7 +3,7 @@
 #pragma once
 #include "audio/audio.h"
 #include "session/session.h"
-#include "video/capture.h"
+#include "video/types.h"
 #include "video/receiver.h"
 
 namespace fd {
@@ -90,6 +90,9 @@ public:
     void saveAudioChoices();     // remembered for this computer
     bool canControl() const;
     void sendInput(const InputEvent& event);
+#ifndef _WIN32
+    void forgetHeldButtons() { buttonsHeld_ = 0; }  // for the checks: as if a release had been sent and lost
+#endif
     // Layout in use on the remote computer; 0 if unknown (older versions never say).
     uint32_t hostLayout() const { return hostLayout_; }
     void requestKeyFrame() { send({{"t", "keyframe"}}); }
@@ -124,6 +127,7 @@ private:
     ViewerState state_ = ViewerState::Connecting;
     std::string endReason_, peerName_;
     Bytes peerKey_, nonce_, token_;
+    std::string revealed_;  // the video settings the host was told in the introduction
     Transcript transcript_;
     std::unique_ptr<crypto::Jpake> pake_;
     Bytes pakeKey_;

@@ -7,10 +7,9 @@
 #include <thread>
 
 #include "core/config.h"
-#include "video/capture.h"
-#include "video/convert.h"
-#include "video/encoder.h"
+#include "session/protocol.h"
 #include "video/rate_control.h"
+#include "video/types.h"
 
 namespace fd::video {
 
@@ -32,6 +31,7 @@ struct PipelineStats {
     int targetKbps = 0;
     double encodeMs = 0;
     double sentFps = 0;
+    double captureMs = -1, colourMs = -1;  // measured on Linux; -1 where they are not
 };
 
 class HostPipeline {
@@ -51,7 +51,10 @@ public:
     void requestKeyFrame() { keyRequested_ = true; }
     void reportLoss() { rate_.lost(); }
     // The viewer has this frame and those before it.
-    void acknowledged(uint32_t frame) { rate_.received(frame, steadyUs()); }
+    void acknowledged(uint32_t frame) {
+        confirmed_ = frame;
+        rate_.received(frame, steadyUs());
+    }
     void reportSlowPing(int extraMs) { rate_.slowPing(extraMs); }
     PipelineStats stats() const;
 
@@ -65,6 +68,7 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<bool> changed_{true};
     std::atomic<bool> keyRequested_{false};
+    std::atomic<uint32_t> confirmed_{0};  // the newest frame the viewer says it has
     RateController rate_;
     std::thread thread_;
 };

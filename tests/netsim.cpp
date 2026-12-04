@@ -14,6 +14,7 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/util.h"
@@ -184,7 +185,8 @@ Result run(const Scenario& s) {
     std::mutex mutex;
     std::vector<double> latencies, pings;
     std::unordered_map<uint32_t, size_t> sizes;
-    uint64_t arrivedBytes = 0;
+    std::unordered_set<uint32_t> keys;  // the frames that are key frames
+    uint64_t arrivedBytes = 0, openedUs = 0;
     std::atomic<uint64_t> busyFrom{UINT64_MAX}, busyTo{UINT64_MAX};
     std::atomic<bool> keyWanted{true}, hostOpen{false}, viewerOpen{false};
     std::atomic<uint64_t> unanswered{0};  // when the oldest ping still waiting was sent
@@ -245,6 +247,7 @@ Result run(const Scenario& s) {
             if (s.feedback) viewer->sendText(net::Chan::Control, "a" + std::to_string(frame));
             const uint64_t now = steadyUs();
             std::lock_guard lock(mutex);
+            if (result.firstPictureMs < 0 && openedUs && keys.count(frame)) result.firstPictureMs = (now - openedUs) / 1000.0;
             if (captureUs < busyFrom || captureUs >= busyTo) return;
             latencies.push_back((now - captureUs) / 1000.0);
             arrivedBytes += sizes[frame];
@@ -265,10 +268,15 @@ Result run(const Scenario& s) {
         std::mt19937 random(7);
         std::uniform_real_distribution<double> spread(0.8, 1.25);
         const uint64_t interval = 1'000'000 / s.fps, start = steadyUs();
-        const uint64_t from = start + 2'000'000, to = from + s.busySeconds * 1'000'000ull, end = to + 5'000'000;
+        receiver->reset();  // as a session does when the other side has accepted
+        {
+            std::lock_guard lock(mutex);
+            openedUs = start;
+        }
+        const uint64_t from = start + s.quietSeconds * 1'000'000ull, to = from + s.busySeconds * 1'000'000ull, end = to + 5'000'000;
         busyFrom = from;
         busyTo = to;
-        Bytes frame(kVideoChunkPayload * 40, 0x5A);
+        Bytes frame(std::max(kVideoChunkPayload * 40, s.keyKb * 1024), 0x5A);
         uint32_t id = 0;
         uint64_t nextImage = start, nextSlot = start, imageUs = start, lastSent = 0, lastPing = 0, lastBeat = start;
         bool pending = false;
@@ -283,7 +291,7 @@ Result run(const Scenario& s) {
                 if (rate.maySend(now, host->buffered(net::Chan::Video))) {
                     const bool key = keyWanted.exchange(false);
                     size_t size = busy ? static_cast<size_t>(rate.bitrate() / 8.0 / s.fps * spread(random)) : 1500;
-                    if (key) size = std::max<size_t>(size * 6, 60'000);
+                    if (key) size = s.keyKb ? s.keyKb * 1024 : std::max<size_t>(size * 6, 60'000);
                     size = std::clamp<size_t>(size, 200, frame.size());
                     VideoChunkHeader header{};
                     header.magic = 'V';
@@ -297,6 +305,7 @@ Result run(const Scenario& s) {
                     {
                         std::lock_guard lock(mutex);
                         sizes[id] = size;
+                        if (key) keys.insert(id), ++result.keyFrames;
                     }
                     for (uint16_t i = 0; i < header.chunks; ++i) {
                         header.chunk = i;

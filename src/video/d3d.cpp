@@ -1,10 +1,70 @@
 #include "video/d3d.h"
 
+#include <winternl.h>
+
+#include <d3dkmthk.h>
+
 #include <algorithm>
+#include <mutex>
 
 #include "core/log.h"
 
 namespace fd::video {
+namespace {
+
+std::mutex gHurryMutex;
+int gHurried = 0;
+
+// Whether the graphics card schedules its own work (Windows' "hardware accelerated GPU scheduling").
+// Taken for true when the system does not say.
+bool schedulesItself(const LUID& adapter) {
+    const HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    if (!gdi) return true;
+    const auto open = reinterpret_cast<PFND3DKMT_OPENADAPTERFROMLUID>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+    const auto query = reinterpret_cast<PFND3DKMT_QUERYADAPTERINFO>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
+    const auto close = reinterpret_cast<PFND3DKMT_CLOSEADAPTER>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
+    if (!open || !query || !close) return true;
+    D3DKMT_OPENADAPTERFROMLUID opened{};
+    opened.AdapterLuid = adapter;
+    if (open(&opened) < 0) return true;
+    D3DKMT_WDDM_2_7_CAPS caps{};
+    D3DKMT_QUERYADAPTERINFO info{};
+    info.hAdapter = opened.hAdapter;
+    info.Type = KMTQAITYPE_WDDM_2_7_CAPS;
+    info.pPrivateDriverData = &caps;
+    info.PrivateDriverDataSize = sizeof caps;
+    const bool answered = query(&info) >= 0;
+    D3DKMT_CLOSEADAPTER done{opened.hAdapter};
+    close(&done);
+    return !answered || caps.HwSchEnabled;
+}
+
+bool setGpuClass(D3DKMT_SCHEDULINGPRIORITYCLASS priority) {
+    const HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    const auto set = gdi ? reinterpret_cast<PFND3DKMT_SETPROCESSSCHEDULINGPRIORITYCLASS>(
+                               GetProcAddress(gdi, "D3DKMTSetProcessSchedulingPriorityClass"))
+                         : nullptr;
+    return set && set(GetCurrentProcess(), priority) >= 0;
+}
+
+}  // namespace
+
+GpuHurry::GpuHurry(const Device& device) {
+    std::lock_guard lock(gHurryMutex);
+    if (gHurried++) return;
+    // "Realtime" is the only class that was measured to get ahead of a busy card. NVIDIA's encoder
+    // is known to stall with it when the card schedules its own work: only "high" there.
+    constexpr UINT kNvidia = 0x10DE;
+    const bool careful = device.vendorId == kNvidia && schedulesItself(device.adapterLuid);
+    const bool realtime = !careful && setGpuClass(D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME);
+    const bool high = !realtime && setGpuClass(D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH);
+    FD_INFO("graphics priority: {}", realtime ? "realtime" : high ? "high" : "normal (the system refused more)");
+}
+
+GpuHurry::~GpuHurry() {
+    std::lock_guard lock(gHurryMutex);
+    if (!--gHurried) setGpuClass(D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL);
+}
 
 Device createDevice(IDXGIAdapter1* adapter) {
     Device d;
@@ -29,7 +89,7 @@ Device createDevice(IDXGIAdapter1* adapter) {
         d.adapterLuid = desc.AdapterLuid;
         d.adapterName = narrow(desc.Description);
         d.vendorId = desc.VendorId;
-        dxgi->SetGPUThreadPriority(2);
+        dxgi->SetGPUThreadPriority(7);
     }
     return d;
 }

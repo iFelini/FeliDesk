@@ -14,6 +14,7 @@
 
 #include <json.hpp>
 
+#include "core/fileio.h"
 #include "core/util.h"
 
 namespace fd::files {
@@ -127,7 +128,7 @@ private:
         fs::path base;   // where the files are written
         fs::path share;  // the shared folder they must stay inside, if any
         bool chat = false;
-        HANDLE handle = INVALID_HANDLE_VALUE;
+        File file;
         int open = -1;
         std::shared_ptr<void> hash;
         int failed = 0;

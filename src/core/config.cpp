@@ -1,10 +1,9 @@
 #include "core/config.h"
 #include "core/json.h"
 
-#include <knownfolders.h>
-
 #include <algorithm>
 
+#include "core/fileio.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "session/protocol.h"
@@ -43,14 +42,14 @@ void read(const Json& j, const char* key, T& out) {
 
 std::string sealString(const std::string& plain) {
     if (plain.empty()) return {};
-    auto sealed = crypto::dpapiProtect(Bytes(plain.begin(), plain.end()));
+    auto sealed = crypto::sealSecret(Bytes(plain.begin(), plain.end()));
     return sealed ? base64Encode(*sealed) : std::string();
 }
 
 std::string openString(const std::string& sealed) {
     if (sealed.empty()) return {};
     auto raw = base64Decode(sealed);
-    auto plain = raw ? crypto::dpapiUnprotect(*raw) : std::nullopt;
+    auto plain = raw ? crypto::unsealSecret(*raw) : std::nullopt;
     return plain ? std::string(plain->begin(), plain->end()) : std::string();
 }
 
@@ -86,7 +85,9 @@ void Config::load() {
     Json root = parseJson({reinterpret_cast<const char*>(raw->data()), raw->size()});
     if (!root.is_object()) {
         FD_WARN("settings.json is not valid; defaults are used and the old file is kept as .bad");
-        CopyFileW((dir_ / L"settings.json").c_str(), (dir_ / L"settings.json.bad").c_str(), FALSE);
+        std::error_code copyError;
+        fs::copy_file(dir_ / "settings.json", dir_ / "settings.json.bad", fs::copy_options::overwrite_existing,
+                      copyError);
         return;
     }
     const Json s = root.value("settings", Json::object());
@@ -134,6 +135,7 @@ void Config::load() {
     read(s, "playAudio", c.playAudio);
     read(s, "syncClipboard", c.syncClipboard);
     read(s, "physicalKeys", c.physicalKeys);
+    read(s, "pictureAtOnce", c.pictureAtOnce);
     read(s, "downloadDir", c.downloadDir);
     read(s, "sharedFolder", c.sharedFolder);
     read(s, "startWithWindows", c.startWithWindows);
@@ -223,6 +225,7 @@ void Config::save() {
                             {"playAudio", c.playAudio},
                             {"syncClipboard", c.syncClipboard},
                             {"physicalKeys", c.physicalKeys},
+                            {"pictureAtOnce", c.pictureAtOnce},
                             {"downloadDir", c.downloadDir},
                             {"sharedFolder", c.sharedFolder},
                             {"startWithWindows", c.startWithWindows},
@@ -380,7 +383,7 @@ void Config::touchTrusted(const std::string& publicKey) {
 fs::path Config::downloadDirectory() const {
     std::string custom = settings().downloadDir;
     if (!custom.empty()) return utf8Path(custom);
-    return knownFolder(FOLDERID_Downloads) / L"FeliDesk";
+    return userFolder(UserFolder::Downloads) / "FeliDesk";
 }
 
 fs::path Config::sharedFolder() const {
@@ -388,8 +391,8 @@ fs::path Config::sharedFolder() const {
         std::lock_guard lock(mutex_);
         if (!settings_.sharedFolder.empty()) return utf8Path(settings_.sharedFolder);
     }
-    const fs::path documents = knownFolder(FOLDERID_Documents);
-    return documents.empty() ? fs::path() : documents / L"FeliDesk Condivisa";
+    const fs::path documents = userFolder(UserFolder::Documents);
+    return documents.empty() ? fs::path() : documents / "FeliDesk Condivisa";
 }
 
 }  // namespace fd

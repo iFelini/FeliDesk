@@ -6,6 +6,7 @@
 
 #include "core/util.h"
 #include "ui/remote_policy.h"
+#include "ui/uiclipboard.h"
 #include "ui/strings.h"
 
 namespace fd::ui {
@@ -14,6 +15,11 @@ using namespace theme;
 
 namespace {
 
+#ifndef _WIN32
+// the clipboard of the interface on Linux: kept by the application (ui/app_linux.cpp)
+std::wstring clipboardText(HWND) { return uiClipboardText(); }
+void setClipboardText(HWND, std::wstring_view text) { uiSetClipboardText(text); }
+#else
 std::wstring clipboardText(HWND window) {
     std::wstring out;
     if (!OpenClipboard(window)) return out;
@@ -40,6 +46,7 @@ void setClipboardText(HWND window, std::wstring_view text) {
     }
     CloseClipboard();
 }
+#endif
 
 bool lowSurrogate(wchar_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
 size_t previous(const std::wstring& s, size_t i) {

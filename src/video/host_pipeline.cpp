@@ -2,6 +2,9 @@
 
 #include <objbase.h>
 
+#include "video/capture.h"
+#include "video/convert.h"
+#include "video/encoder.h"
 #include <algorithm>
 #include <cmath>
 
@@ -20,6 +23,8 @@ constexpr double kReadyTokens = 0.9;
 constexpr double kMaxTokens = 1.5;
 // H.264 level 5.2, the highest that hardware decoders generally accept (macroblocks/s).
 constexpr int kH264MaxMacroblockRate = 2'073'600;
+// A key frame not confirmed by now is taken for lost, and asking for one is heeded again.
+constexpr uint64_t kKeyOnItsWayUs = 1'500'000;
 
 // Refresh rate of a monitor; 60 if unknown.
 int refreshRate(const std::wstring& device) {
@@ -103,6 +108,7 @@ void HostPipeline::run() {
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
 
     HighResTimer timer;
+    std::unique_ptr<GpuHurry> hurry;  // for as long as somebody is watching
     std::unique_ptr<ScreenCapture> capture;
     std::unique_ptr<Converter> converter;
     std::unique_ptr<VideoEncoder> encoder;
@@ -126,6 +132,9 @@ void HostPipeline::run() {
     uint64_t statStart = steadyMs();
     int statFrames = 0;
     double encodeMs = 0;
+    uint32_t keySent = 0;  // the latest key frame, for as long as it may still be on its way
+    uint64_t keySentAt = 0;
+    StreamSettings asked;  // as last told: `s` may differ from it after a fallback
 
     auto rebuildEncoder = [&] {
         const bool swapped = capture->rotation() == 90 || capture->rotation() == 270;
@@ -170,6 +179,7 @@ void HostPipeline::run() {
         config.bitrate = bitrate;
         config.allowHardware = s.allowHardware;
         encoder.reset();
+        if (!hurry) hurry = std::make_unique<GpuHurry>(capture->device());
         try {
             encoder = VideoEncoder::create(capture->device(), config);
         } catch (const std::exception& e) {
@@ -194,6 +204,7 @@ void HostPipeline::run() {
             ring.push_back(createTexture(capture->device().device.Get(), w, h, DXGI_FORMAT_NV12,
                                          D3D11_BIND_RENDER_TARGET));
         converter = std::make_unique<Converter>(capture->device());
+        keySent = 0;
         keyRequested_ = true;
         FD_INFO("encoding {}x{}@{} with {} (capture: {})", w, h, fps, encoder->name(), capture->backend());
     };
@@ -216,9 +227,16 @@ void HostPipeline::run() {
                     fpsLimit = 0;
                     shortOfBandwidth = false;
                 }
-                s = next;
-                if (monitorChanged) capture.reset();
-                encoder.reset();
+                // The settings are sent again for many reasons: a new encoder, which starts with
+                // another large key frame, only if something in them has changed.
+                const bool different = monitorChanged || next.quality != asked.quality || next.maxHeight != asked.maxHeight ||
+                                       next.fps != asked.fps || next.codec != asked.codec || next.allowHardware != asked.allowHardware;
+                asked = next;
+                if (different) {
+                    s = next;
+                    if (monitorChanged) capture.reset();
+                    encoder.reset();
+                }
             }
             if (!capture) {
                 if (now < retryAt) {
@@ -281,9 +299,21 @@ void HostPipeline::run() {
             // After motion stops, a few extra frames sharpen the picture; afterwards a
             // slow heartbeat lets the viewer detect losses. The extra frames wait until the
             // source has clearly paused, so they never take the slot of a new image.
-            const bool idleRefresh =
-                !pending && ((refine > 0 && t - imageUs > interval * 3 / 2) || t - lastEncode > 1000000);
-            if ((pending || idleRefresh || keyRequested_) && tokens >= kReadyTokens) {
+            const bool idleRefresh = !pending && ((refine > 0 && t - imageUs > interval * 3 / 2 && t - lastEncode >= interval) ||
+                                                  t - lastEncode > 1000000);
+            // While the last key frame is still on its way, a request for one is for that one: a
+            // second behind it would only hold up everything, input included.
+            bool keyDue = keyRequested_;
+            if (keyDue && keySent && rate_.feedback()) {
+                const uint32_t has = confirmed_;
+                if (has == keySent) {
+                    keyRequested_ = keyDue = false;  // it has arrived
+                    keySent = 0;
+                } else if (static_cast<int32_t>(has - keySent) < 0 && t - keySentAt < kKeyOnItsWayUs) {
+                    keyDue = false;
+                }
+            }
+            if ((pending || idleRefresh || keyDue) && tokens >= kReadyTokens) {
                 const size_t backlog = callbacks_.backlog ? callbacks_.backlog() : 0;
                 if (!rate_.maySend(t, backlog)) {
                     // The network cannot take it yet. A viewer that confirms will soon make room,
@@ -298,8 +328,8 @@ void HostPipeline::run() {
                     auto& target = ring[ringNext++ % ring.size()];
                     converter->toNv12(capture->texture(), target.Get(), capture->rotation());
                     std::vector<EncodedFrame> frames;
-                    const bool key = keyRequested_.exchange(false);
-                    const bool ok = encoder->encode(target.Get(), stamp, key, frames);
+                    if (keyDue) keyRequested_ = false;
+                    const bool ok = encoder->encode(target.Get(), stamp, keyDue, frames);
                     const double ms = (steadyUs() - t) / 1000.0;
                     encodeMs = encodeMs == 0 ? ms : encodeMs * 0.9 + ms * 0.1;
                     if (!ok) {
@@ -312,14 +342,22 @@ void HostPipeline::run() {
                         continue;
                     }
                     for (const auto& f : frames) {
-                        if (const uint32_t id = callbacks_.frame(f, width, height, s.codec, f.timestampUs))
+                        if (const uint32_t id = callbacks_.frame(f, width, height, s.codec, f.timestampUs)) {
                             rate_.sent(id, f.data.size(), steadyUs());
+                            if (f.keyFrame) {
+                                keySent = id;
+                                keySentAt = t;
+                                FD_INFO("key frame of {} KB sent, target {} kbit/s", f.data.size() / 1024, bitrate / 1000);
+                            }
+                        }
                         ++statFrames;
                         failures = 0;
                     }
                     lastEncode = t;
+                    // The extra frames take no slot: they have their own spacing, and what the person
+                    // does next must not wait behind one of them.
+                    if (pending || keyDue) tokens -= 1;
                     pending = false;
-                    tokens -= 1;
                 }
             }
 

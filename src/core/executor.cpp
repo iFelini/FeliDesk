@@ -1,6 +1,8 @@
 #include "core/executor.h"
 
+#ifdef _WIN32
 #include <objbase.h>
+#endif
 
 #include <future>
 
@@ -48,7 +50,9 @@ void Executor::stop() {
 }
 
 void Executor::run() {
+#ifdef _WIN32
     (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
     std::unique_lock lock(mutex_);
     while (true) {
         if (tasks_.empty()) {
@@ -75,7 +79,9 @@ void Executor::run() {
         lock.lock();
     }
     lock.unlock();
+#ifdef _WIN32
     CoUninitialize();
+#endif
 }
 
 }  // namespace fd
