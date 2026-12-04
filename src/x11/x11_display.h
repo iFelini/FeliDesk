@@ -68,14 +68,19 @@ public:
     virtual void wheel(int delta, bool horizontal);
     // A key by its evdev code (KEY_A = 30 ...), held until it is released.
     virtual void key(int evdev, bool down);
-    // A character typed whatever the layout is: it is given to the focused program as the key
-    // of that character, on a spare key of the keyboard that is lent to it. A few such keys are
-    // kept lent while typing goes on (a program that reads the keyboard map after the key
-    // arrives must still find the character there); releaseAll() gives them back.
+    // The key (evdev code) that writes this keysym by itself on the keyboard here, in the layout in use
+    // first; 0 if none does. For a shortcut that arrives as its letter.
+    virtual int keyWriting(unsigned long keysym);
+    // A character typed whatever the layout is: on its own key of the layout in use, with Shift or AltGr
+    // as it takes, when there is one; else on a spare key of the keyboard that is lent to it. A few such
+    // keys are kept lent while typing goes on (a program that reads the keyboard map after the key arrives
+    // must still find the character there); releaseAll() gives them back.
     virtual void typeCharacter(char32_t character);
     virtual void releaseAll();  // every key and button this has pressed, and the keys that were lent
     virtual void releaseButtons();
     virtual bool buttonsHeld() const;
+    // The desktop this speaks to is gone: nothing sent will arrive, and open() must be asked anew.
+    virtual bool lost() const { return false; }
 
     // For checks of this code: the connection itself.
     void* xDisplay() const { return display_; }
@@ -105,6 +110,8 @@ private:
     std::vector<Lent> lent_;
     uint64_t useCounter_ = 0;
     void giveBackLent();       // with mutex_ held
+    bool typeOnOwnKey(unsigned long keysym);   // with mutex_ held; false if no key of the layout will do
+    bool typeOnLentKey(unsigned long keysym);  // with mutex_ held
     std::set<int> keys_;       // evdev codes held
     unsigned buttons_ = 0;     // X button numbers held, as bits
 };

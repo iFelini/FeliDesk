@@ -1,5 +1,7 @@
 // The Linux side of the video receiver: pictures are decoded in software by OpenH264 and kept as
-// BGRA in memory for the window to draw.
+// BGRA in memory for the window to draw. Nothing here may let pictures pile up: a picture that has
+// newer ones behind it is decoded only because they build on it, the window draws without holding
+// up the decoder, and the sender is told to wait while frames queue (see VideoReceiver::push).
 #include <algorithm>
 #include <chrono>
 
@@ -8,6 +10,14 @@
 #include "video/receiver.h"
 
 namespace fd::video {
+
+namespace {
+// While catching up, a picture is still shown this often, so that the window never looks stuck.
+constexpr uint64_t kShowAtLeastUs = 100'000;
+constexpr uint64_t kStaleUs = 1'000'000;  // an average older than this is not carried on
+
+void average(double& value, double sample) { value = value < 0 ? sample : value * 0.9 + sample * 0.1; }
+}  // namespace
 
 void VideoReceiver::setOutput(std::function<void()> frameReady) {
     {
@@ -25,25 +35,54 @@ void VideoReceiver::clearOutput() {
         ++outputGeneration_;
     }
     std::lock_guard front(frontMutex_);
-    front_ = {};
-    haveFront_ = false;
+    front_.reset();
 }
 
 bool VideoReceiver::withFrame(const std::function<void(const Image&)>& use) {
-    std::lock_guard lock(frontMutex_);
-    if (!haveFront_) return false;
-    use(front_);
+    std::shared_ptr<const Image> picture;
+    {
+        std::lock_guard lock(frontMutex_);
+        picture = front_;
+    }
+    if (!picture) return false;
+    use(*picture);
     return true;
+}
+
+void VideoReceiver::shown(const PictureTimes& picture) {
+    const uint64_t now = steadyUs();
+    std::lock_guard lock(timesMutex_);
+    if (!picture.decodedUs || picture.frame == shownFrame_) return;  // drawn again, not a new picture
+    shownFrame_ = picture.frame;
+    ++shownCount_;
+    if (now - shownAtUs_ > kStaleUs) times_.drawMs = times_.totalMs = -1;
+    shownAtUs_ = now;
+    average(times_.drawMs, (now - picture.decodedUs) / 1000.0);
+    if (haveOffset_) {
+        const double total = (static_cast<int64_t>(now) + clockOffset_ - static_cast<int64_t>(picture.captureUs)) / 1000.0;
+        if (total >= 0 && total < 60000) average(times_.totalMs, total);
+    }
+}
+
+void VideoReceiver::hostTimings(double captureMs, double colourMs, double encodeMs) {
+    std::lock_guard lock(timesMutex_);
+    times_.hostCaptureMs = captureMs;
+    times_.hostColourMs = colourMs;
+    times_.hostEncodeMs = encodeMs;
 }
 
 void VideoReceiver::run() {
     std::unique_ptr<CpuH264Decoder> decoder;
-    Image decoded;
+    std::shared_ptr<Image> spare, previous;  // to write the next picture into, once the window has let go
     uint64_t generation = 0;
     int width = 0, height = 0;
     Codec codec = Codec::H264;
-    uint64_t statStart = steadyMs(), statBytes = 0, decodedCount = 0, total = 0;
-    double decodeMs = 0, latency = -1;
+    uint64_t statStart = steadyMs(), statBytes = 0, decodedCount = 0, total = 0, skipped = 0, lastPicture = 0, logged = steadyMs();
+    double decodeMs = -1, colourMs = -1, latency = -1, arrival = -1, queue = -1;
+    uint64_t startedMs = steadyMs();  // how long a connection takes to show its first picture
+    int keysAsked = 0;
+    bool firstShown = false;
+    uint64_t lastDecoded = 0;
 
     while (!stop_) {
         Frame frame;
@@ -55,15 +94,19 @@ void VideoReceiver::run() {
             if (restart_) {
                 restart_ = false;
                 decoder.reset();
+                latency = arrival = queue = -1;
+                startedMs = steadyMs();
+                keysAsked = 0;
+                firstShown = false;
             }
             if (!have) have = takeNext(frame);
-            const uint64_t now = steadyMs();
-            if (needKey_ && !have && now - lastKeyRequest_ > kKeyRequestIntervalMs) {
-                lastKeyRequest_ = now;
-                wantKey = true;
-            }
+            if (!have) wantKey = keyWanted(steadyMs());
         }
-        if (wantKey && requestKey_) requestKey_();
+        if (wantKey && requestKey_) {
+            ++keysAsked;
+            FD_INFO("video: asking for a key frame");
+            requestKey_();
+        }
         while (have && !stop_) {
             bool active;
             {
@@ -99,11 +142,18 @@ void VideoReceiver::run() {
                         break;
                     }
                 }
+                bool behind;
+                {
+                    std::lock_guard lock(mutex_);
+                    behind = readyAhead() > 0;
+                }
                 const uint64_t start = steadyUs();
+                const bool picture = !behind || start - lastPicture >= kShowAtLeastUs;
+                if (!spare || spare.use_count() > 1) spare = std::make_shared<Image>();  // the window still reads it
                 bool failed = false;
-                const bool got = decoder->decode(frame.data.data(), frame.data.size(), decoded, failed);
-                const double ms = (steadyUs() - start) / 1000.0;
-                decodeMs = decodeMs == 0 ? ms : decodeMs * 0.9 + ms * 0.1;
+                double colours = 0;
+                const bool got = decoder->decode(frame.data.data(), frame.data.size(), *spare, failed, picture, &colours);
+                const uint64_t end = steadyUs();
                 if (failed) {
                     decoder.reset();
                     std::lock_guard lock(mutex_);
@@ -111,43 +161,91 @@ void VideoReceiver::run() {
                     break;
                 }
                 if (got) {
-                    {
-                        std::lock_guard front(frontMutex_);
-                        std::swap(front_, decoded);  // the old picture's memory is used for the next one
-                        haveFront_ = true;
-                    }
+                    // after a quiet spell the averages of before say nothing of the delay now
+                    if (end - lastDecoded > kStaleUs) decodeMs = colourMs = latency = arrival = queue = -1;
+                    lastDecoded = end;
+                    average(decodeMs, (end - start) / 1000.0 - colours);
+                    average(queue, (start - std::min(start, frame.completedUs)) / 1000.0);
                     ++decodedCount;
                     ++total;
                     if (haveOffset_) {
-                        const double l =
-                            (static_cast<int64_t>(steadyUs()) + clockOffset_ - static_cast<int64_t>(h.captureUs)) / 1000.0;
-                        if (l >= 0 && l < 60000) latency = latency < 0 ? l : latency * 0.9 + l * 0.1;
+                        const int64_t offset = clockOffset_;
+                        const double l = (static_cast<int64_t>(end) + offset - static_cast<int64_t>(h.captureUs)) / 1000.0;
+                        if (l >= 0 && l < 60000) average(latency, l);
+                        const double a = (static_cast<int64_t>(frame.completedUs) + offset - static_cast<int64_t>(h.captureUs)) / 1000.0;
+                        if (a >= 0 && a < 60000) average(arrival, a);
                     }
+                }
+                if (got && picture) {
+                    average(colourMs, colours);
+                    lastPicture = start;
+                    spare->times = {h.frameId, h.captureUs, frame.completedUs, end};
+                    {
+                        std::lock_guard front(frontMutex_);
+                        previous = std::move(front_);
+                        front_ = std::move(spare);
+                    }
+                    spare = std::move(previous);  // the old picture's memory is used for the next one
                     std::function<void()> ready;
                     {
                         std::lock_guard lock(outputMutex_);
                         ready = frameReady_;
                     }
                     if (ready) ready();
+                    if (!firstShown) {
+                        firstShown = true;
+                        FD_INFO("video: first picture {} ms after the session started ({}x{}, {} key frames asked for)",
+                                steadyMs() - startedMs, width, height, keysAsked);
+                    }
+                } else if (got) {
+                    ++skipped;
                 }
             }
+            acknowledge(frame.header.frameId, frame.header.captureUs);
             std::lock_guard lock(mutex_);
             have = takeNext(frame);
         }
         const uint64_t now = steadyMs();
         if (now - statStart >= 1000) {
-            std::lock_guard lock(mutex_);
-            const double seconds = (now - statStart) / 1000.0;
-            stats_.width = width;
-            stats_.height = height;
-            stats_.codec = codec;
-            stats_.fps = decodedCount / seconds;
-            stats_.kbps = (bytes_ - statBytes) * 8.0 / 1000.0 / seconds;
-            stats_.decodeMs = decodeMs;
-            stats_.latencyMs = latency;
-            stats_.framesDecoded = total;
-            stats_.hardwareDecoder = false;
-            statBytes = bytes_;
+            ReceiverStats delays;
+            {
+                std::lock_guard lock(timesMutex_);
+                times_.shownFps = shownCount_ * 1000.0 / (now - statStart);
+                shownCount_ = 0;
+                delays = times_;
+            }
+            ReceiverStats report;
+            {
+                std::lock_guard lock(mutex_);
+                const double seconds = (now - statStart) / 1000.0;
+                report = delays;
+                report.width = width;
+                report.height = height;
+                report.codec = codec;
+                report.fps = decodedCount / seconds;
+                report.kbps = (bytes_ - statBytes) * 8.0 / 1000.0 / seconds;
+                report.decodeMs = std::max(decodeMs, 0.0);
+                report.colourMs = colourMs;
+                report.queueMs = queue;
+                report.arrivalMs = arrival;
+                report.latencyMs = latency;
+                report.framesDecoded = total;
+                report.framesSkipped = skipped;
+                report.framesLost = lost_;
+                report.hardwareDecoder = false;
+                stats_ = report;
+                statBytes = bytes_;
+            }
+            // in the log as well, for whoever has to find out where a delay comes from
+            if (now - logged >= 5000 && report.fps > 0.5) {
+                logged = now;
+                FD_INFO("delay (ms): capture to arrived {:.1f}, waiting {:.1f}, decoding {:.1f}, colours {:.1f}, drawing {:.1f}, "
+                        "capture to screen {:.1f}; host capture {:.1f}, colours {:.1f}, encoding {:.1f}; {:.0f} decoded and {:.0f} shown "
+                        "per second, {} skipped, {} lost, {:.0f} kbit/s {}x{}",
+                        report.arrivalMs, report.queueMs, report.decodeMs, report.colourMs, report.drawMs, report.totalMs,
+                        report.hostCaptureMs, report.hostColourMs, report.hostEncodeMs, report.fps, report.shownFps, report.framesSkipped,
+                        report.framesLost, report.kbps, report.width, report.height);
+            }
             statStart = now;
             decodedCount = 0;
         }

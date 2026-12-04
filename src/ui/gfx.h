@@ -148,7 +148,10 @@ public:
     // Resizes the swap chain to the client area if needed and returns the back buffer.
     ID3D11Texture2D* prepare();
     void begin();  // starts Direct2D drawing on the back buffer
-    bool end(bool vsync = true);  // presents; false if the device was lost
+    // Presents; false if the device was lost. `atOnce` (without vsync) lets the screen take the
+    // picture while it is being refreshed, if the system allows: sooner, but it may show a cut line.
+    bool end(bool vsync = true, bool atOnce = false);
+    static bool canPresentAtOnce();
     float scale() const { return scale_; }
     void setScale(float scale) { scale_ = scale; }
     float width() const { return pixelW_ / scale_; }
@@ -194,6 +197,7 @@ private:
 
     HWND window_ = nullptr;
     bool transparent_ = false;
+    UINT swapFlags_ = 0;
     ComPtr<IDCompositionDevice> composition_;
     ComPtr<IDCompositionTarget> compositionTarget_;
     ComPtr<IDCompositionVisual> visual_;

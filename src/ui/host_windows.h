@@ -1,6 +1,8 @@
 // Windows shown on the controlled computer: the incoming connection request and the
 // always visible session indicator.
 #pragma once
+#include <climits>
+
 #include "session/host_session.h"
 #include "ui/panels.h"
 

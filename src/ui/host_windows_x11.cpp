@@ -1,7 +1,6 @@
 // The windows shown on the controlled computer, on Linux: the incoming connection request and the always
 // visible session indicator. The drawing is that of the Windows version (ui/host_windows.cpp); what is
-// left out is what only Windows can do: the click-through pointer marks with a name and the transparent
-// island (it is drawn on an opaque window here).
+// left out is what only Windows can do: click-through pointer marks that stay out of the picture sent.
 #include "ui/host_windows.h"
 
 #include <algorithm>
@@ -233,6 +232,7 @@ void IndicatorWindow::open() {
     o.resizable = false;
     o.topmost = true;
     o.toolWindow = true;
+    o.transparent = true;  // the island is the whole window: nothing of a background around its round ends
     o.titleBar = kBarHeight;
     o.corner = kBarHeight / 2;  // as the island is drawn; the reduced one is shorter and stays round
     o.acceptDrops = true;

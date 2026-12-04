@@ -6,6 +6,23 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.13.0",
+         {{L"Meno ritardo, anche mentre un gioco tiene occupata la scheda video: FeliDesk ha la precedenza su di essa.",
+           L"Less delay, also while a game keeps the graphics card busy: FeliDesk gets precedence on it."},
+          {L"Su Windows, nella qualità della sessione: l'immagine \"Subito\" sullo schermo, o \"Senza tagli\".",
+           L"On Windows, in the quality of the session: the picture on the screen \"At once\", or with \"No tearing\"."},
+          {L"L'accesso al file system è spento in partenza, anche per chi lo trovava acceso: si riaccende dalle "
+           L"impostazioni.",
+           L"File system access is off by default, also where it was found on: it is turned back on in the settings."},
+          {L"La versione per Linux si controlla anche da Wayland con niri, Sway e simili.",
+           L"The Linux version can also be controlled on Wayland with niri, Sway and the like."}},
+         {{L"I primi secondi di una sessione sono più pronti, soprattutto sulle linee lente.",
+           L"The first seconds of a session are more responsive, above all on slow lines."},
+          {L"Con alcune schede video il PC controllato mandava un'immagine intera ogni secondo.",
+           L"With some graphics cards the controlled computer sent a whole picture every second."},
+          {L"Un pulsante del mouse di cui non arriva il rilascio non resta premuto sul PC controllato.",
+           L"A mouse button whose release never arrives no longer stays held on the controlled computer."}},
+         {}},
         {"1.12.2",
          {},
          {{L"Miglioramenti alla sicurezza e correzioni minori.",

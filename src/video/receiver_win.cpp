@@ -85,6 +85,9 @@ void VideoReceiver::run() {
     Codec codec = Codec::H264;
     uint64_t statStart = steadyMs(), statBytes = 0, decoded = 0, total = 0;
     double decodeMs = 0, latency = -1;
+    uint64_t startedMs = steadyMs();  // how long a connection takes to show its first picture
+    int keysAsked = 0;
+    bool firstShown = false;
 
     while (!stop_) {
         Frame frame;
@@ -98,15 +101,18 @@ void VideoReceiver::run() {
             if (restart_) {
                 restart_ = false;
                 decoder.reset();
+                startedMs = steadyMs();
+                keysAsked = 0;
+                firstShown = false;
             }
             if (!have) have = takeNext(frame);
-            const uint64_t now = steadyMs();
-            if (needKey_ && !have && now - lastKeyRequest_ > kKeyRequestIntervalMs) {
-                lastKeyRequest_ = now;
-                wantKey = true;
-            }
+            if (!have) wantKey = keyWanted(steadyMs());
         }
-        if (wantKey && requestKey_) requestKey_();
+        if (wantKey && requestKey_) {
+            ++keysAsked;
+            FD_INFO("video: asking for a key frame");
+            requestKey_();
+        }
         // process every frame that is ready before sleeping again
         while (have && !stop_) {
             try {
@@ -139,6 +145,11 @@ void VideoReceiver::run() {
                     const bool ok = decoder->decode(frame.data.data(), frame.data.size(), h.captureUs,
                                                     [&](const DecodedImage& image) {
                                                         present(image);
+                                                        if (!firstShown) {
+                                                            firstShown = true;
+                                                            FD_INFO("video: first picture {} ms after the session started ({}x{}, {} key frames asked for)",
+                                                                    steadyMs() - startedMs, width, height, keysAsked);
+                                                        }
                                                         ++decoded;
                                                         ++total;
                                                         if (haveOffset_) {

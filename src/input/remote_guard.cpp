@@ -5,11 +5,12 @@
 
 namespace fd::input {
 
-void OwnerMouse::event(bool injected, UINT message, POINT at, uint64_t now) {
+void OwnerMouse::event(bool injected, UINT message, POINT at, uint64_t now, std::optional<int> moved) {
     std::lock_guard lock(mutex_);
-    const int travelled = pointer_ && message == kMouseMoveMessage
-                              ? std::max(std::abs(at.x - pointer_->x), std::abs(at.y - pointer_->y))
-                              : 0;
+    const int travelled = message != kMouseMoveMessage ? 0
+                          : moved                      ? *moved
+                          : pointer_ ? std::max(std::abs(at.x - pointer_->x), std::abs(at.y - pointer_->y))
+                                     : 0;
     pointer_ = at;
     if (injected) return;
     const bool holding = ever_ && now - used_ < kHoldMs;

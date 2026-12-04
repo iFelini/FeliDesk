@@ -248,6 +248,7 @@ void ViewerSession::onHelloAck(const Json& m) {
         transcript_ = makeTranscript(peerKey_, services_.identity()->publicKey(), remote, local, *hostNonce, nonce_);
     }
     Json reveal = {{"t", "reveal"}, {"nonce", base64Encode(nonce_)}, {"settings", settingsJson()}};
+    revealed_ = reveal["settings"].dump();
     if (!token_.empty()) {
         used_ = AuthMethod::Resume;
         reveal["method"] = "resume";
@@ -366,6 +367,12 @@ void ViewerSession::onControl(const Json& m) {
     } else if (type == "layout") {
         hostLayout_ = m.value("id", 0u);
         services_.changed();
+#ifndef _WIN32
+    } else if (type == "timings") {
+        // what a computer on Linux measures of its own part of the delay
+        receiver_->hostTimings(std::clamp(m.value("capture", -1.0), -1.0, 60000.0), std::clamp(m.value("colour", -1.0), -1.0, 60000.0),
+                               std::clamp(m.value("encode", -1.0), -1.0, 60000.0));
+#endif
     } else if (type == "video_error") {
         {
             std::lock_guard lock(mutex_);
@@ -405,11 +412,13 @@ void ViewerSession::onAccepted(const Json& m) {
     setState(ViewerState::Active);
     startServices(false);
     applyLocalServices();
-    send([&] {
-        Json s = settingsJson();
-        s["t"] = "settings";
-        return s;
-    }());
+    Json chosen = settingsJson();
+    // The host has these since the introduction. Told again, it may start its video over, with a
+    // second large key frame right behind the first; only a change made meanwhile is told.
+    if (chosen.dump() != revealed_) {
+        chosen["t"] = "settings";
+        send(chosen);
+    }
     sendMix();
     if (watchingApps_ && mixerHost_) send({{"t", "mixer"}, {"watch", true}});
     services_.config().recordConnection(peerId_, peerName_, base64Encode(peerKey_));

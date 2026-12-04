@@ -23,14 +23,18 @@ RemoteControlScope::RemoteControlScope() {
     std::lock_guard lock(gMutex);
     if (gScopes++ == 0) {
         gInjected = false;
+        // On Wayland an X server knows the pointer only over its own windows, and not where on the screen:
+        // where the owner left it cannot be told, and the viewer is shown no pointer of theirs
         int x = 0, y = 0;
-        ownerMouse().reset(x11::pointerPosition(x, y) ? std::optional<POINT>(POINT{x, y}) : std::nullopt);
+        ownerMouse().reset(!wayland::wanted() && x11::pointerPosition(x, y) ? std::optional<POINT>(POINT{x, y})
+                                                                           : std::nullopt);
         // On Wayland the X server sees what is injected through the compositor as the person's own, and nothing
         // of what happens outside X windows: no watching. What is remote is told by when it was injected.
         if (wayland::wanted()) return;
         x11::InputWatcher::Callbacks cb;
-        cb.pointer = [](bool injected, bool motion, int px, int py) {
-            ownerMouse().event(injected, motion ? kMouseMoveMessage : kButtonMessage, POINT{px, py}, steadyMs());
+        cb.pointer = [](bool injected, bool motion, int px, int py, int moved) {
+            ownerMouse().event(injected, motion ? kMouseMoveMessage : kButtonMessage, POINT{px, py}, steadyMs(),
+                               moved < 0 ? std::nullopt : std::optional<int>(moved));
             if (!motion) {
                 gInjected = injected;  // a button, not just a move, is an action
                 (injected ? gInjectedAt : gRealAt) = steadyMs();

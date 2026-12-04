@@ -2,6 +2,7 @@
 // XTest on Linux.
 #pragma once
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -42,11 +43,14 @@ public:
 private:
     bool connect();
     void move(uint16_t x, uint16_t y);
+    int keyMeaning(uint16_t vk);  // the evdev code of a key that arrives by its meaning
     mutable std::mutex mutex_;
     std::unique_ptr<x11::Display> display_;
+    std::map<uint16_t, int> meant_;  // keys held that arrived by their meaning, with the key each pressed
     RECT rect_{0, 0, 1, 1};
     unsigned buttons_ = 0;
     char16_t pendingSurrogate_ = 0;
+    uint64_t retryAt_ = 0;  // when to try again to reach a desktop that could not be reached
     bool failed_ = false;
 };
 

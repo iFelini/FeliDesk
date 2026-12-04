@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,7 +27,7 @@
 #include <vector>
 
 #include "core/log.h"
-#include "input/keymap.h"
+#include "input/keyboard.h"
 #include "net/signaling.h"
 #include "session/engine.h"
 #include "version.h"
@@ -335,6 +336,8 @@ class ViewerWindow {
 public:
     ViewerWindow(std::shared_ptr<ViewerSession> session, bool control) : session_(std::move(session)), control_(control) {}
     ~ViewerWindow() {
+        if (inputContext_) XDestroyIC(inputContext_);
+        if (inputMethod_) XCloseIM(inputMethod_);
         if (display_) {
             if (window_) XDestroyWindow(display_, window_);
             XCloseDisplay(display_);
@@ -358,6 +361,13 @@ public:
         // a held key repeats as presses, without releases in between: as on Windows
         Bool supported = False;
         XkbSetDetectableAutoRepeat(display_, True, &supported);
+        std::setlocale(LC_CTYPE, "");
+        XSetLocaleModifiers("");
+        inputMethod_ = XOpenIM(display_, nullptr, nullptr, nullptr);
+        if (inputMethod_)
+            inputContext_ = XCreateIC(inputMethod_, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow,
+                                      window_, XNFocusWindow, window_, nullptr);
+        if (inputContext_) XSetICFocus(inputContext_);
         XFlush(display_);
         width_ = sw * 3 / 4;
         height_ = sh * 3 / 4;
@@ -371,6 +381,9 @@ public:
         while (XPending(display_)) {
             XEvent e;
             XNextEvent(display_, &e);
+            // keys that travel by their place come as they are: the other computer puts dead keys together
+            const bool places = (e.type == KeyPress || e.type == KeyRelease) && positional();
+            if (!places && XFilterEvent(&e, None)) continue;
             switch (e.type) {
                 case ClientMessage:
                     if (static_cast<Atom>(e.xclient.data.l[0]) == wmDelete_) return false;
@@ -491,55 +504,35 @@ private:
         session_->sendInput(e);
     }
 
-    // A key of this keyboard that has no place on a PC keyboard (a character made up with a dead key, a
-    // key of a special layout): what it writes is sent as text, so the other side types the same.
-    void sendText(XKeyEvent k) {
-        char buf[16];
-        KeySym symbol = NoSymbol;
-        XLookupString(&k, buf, sizeof buf, &symbol, nullptr);
-        char32_t character = 0;
-        if (symbol >= 0x01000000 && symbol <= 0x0110FFFF) character = static_cast<char32_t>(symbol - 0x01000000);
-        else if (symbol >= 0x20 && symbol <= 0x7E) character = static_cast<char32_t>(symbol);
-        else if (symbol >= 0xA0 && symbol <= 0xFF) character = static_cast<char32_t>(symbol);
-        else if (symbol == 0x20AC) character = 0x20AC;  // the euro sign has a keysym of its own
-        if (character < 32) return;
-        char16_t units[2];
-        int count = 1;
-        if (character > 0xFFFF) {
-            const char32_t v = character - 0x10000;
-            units[0] = static_cast<char16_t>(0xD800 + (v >> 10));
-            units[1] = static_cast<char16_t>(0xDC00 + (v & 0x3FF));
-            count = 2;
-        } else {
-            units[0] = static_cast<char16_t>(character);
+    // Whether the keys travel by their place: both computers have the same layout. Otherwise each keeps
+    // its own and what is written here travels as characters (input/keyboard.h), as in the window of the program.
+    bool positional() {
+        const uint32_t theirs = session_->hostLayout();
+        if (!theirs) return false;
+        const uint64_t now = steadyMs();
+        if (!layoutAt_ || now - layoutAt_ >= 500) {
+            layoutAt_ = now;
+            myLayout_ = input::serverLayoutId(display_);
         }
-        for (int i = 0; i < count; ++i) {
-            InputEvent e{};
-            e.type = static_cast<uint8_t>(InputType::Text);
-            e.flags = kInputDown;
-            e.data = static_cast<int16_t>(units[i]);
-            session_->sendInput(e);
-        }
+        return theirs == myLayout_;
     }
 
-    void key(const XKeyEvent& k) {
-        const bool down = k.type == KeyPress;
-        const auto scan = input::evdevToScan(static_cast<int>(k.keycode) - 8);
-        if (!scan) {
-            if (down) sendText(k);
-            return;
-        }
-        InputEvent e{};
-        e.type = static_cast<uint8_t>(InputType::Key);
-        e.scan = scan->scan;
-        e.flags = static_cast<uint8_t>((down ? kInputDown : 0) | (scan->extended ? kInputExtended : 0));
-        session_->sendInput(e);
+    void send(const std::vector<InputEvent>& events) {
+        for (const InputEvent& e : events) session_->sendInput(e);
+    }
+
+    void key(XKeyEvent& k) {
+        if (k.type == KeyRelease) return send(keyboard_.release(k.keycode));
+        input::LocalKey local = input::describeKey(&k);
+        local.text = input::writtenText(inputContext_, &k);
+        send(keyboard_.press(local, positional()));
     }
 
     void release() {
         InputEvent e{};
         e.type = static_cast<uint8_t>(InputType::ReleaseAll);
         session_->sendInput(e);
+        keyboard_.reset();
     }
 
     std::shared_ptr<ViewerSession> session_;
@@ -551,6 +544,11 @@ private:
     std::atomic<bool> dirty_{true};
     uint64_t lastMove_ = 0;
     video::Image scaled_;
+    XIM inputMethod_ = nullptr;  // puts dead keys together with the next one
+    XIC inputContext_ = nullptr;
+    input::KeyboardSender keyboard_;
+    uint32_t myLayout_ = 0;
+    uint64_t layoutAt_ = 0;
 };
 
 const char* endText(const std::string& reason) {

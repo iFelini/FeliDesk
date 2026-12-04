@@ -6,6 +6,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "x11/x11_display.h"
 
@@ -21,6 +22,10 @@ bool controlSupported();
 
 // Null if the compositor does not offer what is needed.
 std::unique_ptr<x11::Display> openDisplay();
+
+// The name of the keyboard layout of the session ("Italian"), empty if it cannot be told: with several
+// layouts only the compositor knows which is in use. Asked now and then, not at every call.
+std::string sessionLayout();
 
 // When input was last injected through the compositor (steadyMs), 0 if never: during remote control it
 // tells the clicks of the remote side from those of the person here, which cannot be told apart.

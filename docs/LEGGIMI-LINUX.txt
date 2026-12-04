@@ -93,7 +93,7 @@ Con le prove automatiche (sh prove/test-linux.sh prove) su due schermi virtuali,
 - collegamento con ID, codice, approvazione, codice di controllo; richiesta di accesso con i
   permessi, isola sempre visibile, chat, fine sessione dal computer controllato;
 - video dello schermo (H.264 in software con OpenH264) a 60 fotogrammi al secondo in locale;
-- mouse, tastiera (come tasti, e come testo per i caratteri che non sono sulla tastiera);
+- mouse, tastiera, anche tra layout diversi (per esempio francese e americano, vedi "Tastiere diverse");
 - la finestra di sessione di Windows: barra spostabile e richiudibile, scelta del monitor, solo vista,
   qualita' video, volume, appunti, chat, file, schermata, combinazioni di tasti, statistiche, schermo
   intero (Ctrl+Alt+Invio);
@@ -110,10 +110,30 @@ Con le prove automatiche (sh prove/test-linux.sh prove) su due schermi virtuali,
   visualizzatore Windows (immagine, mouse, click, tasti, chat, fine), e un host Windows visto da un
   visualizzatore Linux (immagine; il controllo di Windows da Linux non e' stato provato);
 - guardare un altro computer da un desktop Wayland (XWayland);
-- FARSI CONTROLLARE su Wayland con i protocolli di niri, Sway e Hyprland: provato con Sway senza
-  monitor (immagine, clic nel punto giusto, tasti anche con caratteri che la tastiera non ha); NON
-  ancora provato su niri o Hyprland veri;
+- FARSI CONTROLLARE su Wayland con i protocolli di niri, Sway e Hyprland: provato con niri 26.04 e
+  con Sway, in finestra e senza monitor (immagine, anche con lo schermo ruotato, clic nel punto
+  giusto, tasti anche con caratteri che la tastiera non ha, isola flottante, richiesta, chat, fine,
+  collegamenti ripetuti); Hyprland NON e' stato provato;
 - crittografia, firme e controllo dell'identita' compatibili con la versione per Windows.
+
+
+TASTIERE DIVERSE
+----------------
+Continua a usare la tua tastiera com'e' (per esempio AZERTY) anche se l'altro computer ne ha un'altra
+(QWERTY): non serve cambiare nulla. Nel pulsante "tastiera" della barra:
+- "Automatica" (di partenza): con lo stesso layout sui due computer passano i tasti; con layout diversi
+  l'altro computer riceve i caratteri che scrivi tu, e le scorciatoie (Ctrl, Alt, Super) restano quelle
+  scritte sui tuoi tasti;
+- "Tasti fisici": passa la posizione del tasto, letta con il layout dell'altro computer (utile nei
+  giochi).
+Il comando da terminale "felidesk view" si comporta come "Automatica".
+
+
+LENTO O A SCATTI?
+-----------------
+Nel pulsante delle statistiche c'e' il ritardo diviso per fasi (rete, cattura e codifica sull'altro
+computer, attesa, decodifica, disegno, totale). Le stesse voci finiscono nel registro
+(~/.config/FeliDesk/felidesk.log, righe "delay (ms)" e "first picture"): se qualcosa non va, mandale.
 
 
 WAYLAND (niri, Sway, Hyprland)
@@ -126,6 +146,22 @@ li usa da solo, senza impostazioni. Cose diverse da X11:
   ~/.config/niri/config.kdl, dentro binds { }:
       Ctrl+Alt+End { spawn "sh" "-c" "$HOME/.local/bin/felidesk stop"; }
 - l'isola e' una finestra normale: se cambi spazio di lavoro resta in quello di prima;
+- niri mette le finestre flottanti in mezzo allo schermo e colora un rettangolo dietro agli angoli
+  arrotondati (il suo anello di selezione). Per avere l'isola in alto e gli angoli puliti, aggiungi
+  a ~/.config/niri/config.kdl:
+      window-rule {
+          match title="^(Remote session active|Sessione remota attiva)"
+          default-floating-position x=0 y=8 relative-to="top"
+          draw-border-with-background false
+          geometry-corner-radius 32
+      }
+      window-rule {
+          match title="^(Connection request|Richiesta di connessione)"
+          draw-border-with-background false
+          geometry-corner-radius 26
+      }
+  Senza la regola, su uno schermo basso (meno di circa 1080 righe) la chat aperta nell'isola puo'
+  uscire dal bordo in basso: sposta prima l'isola in su;
 - non ci sono i nomi accanto ai puntatori; chi guarda vede il puntatore del computer nel video;
 - il programma non puo' distinguere i tuoi clic da quelli di chi controlla: per un attimo dopo ogni
   suo movimento i clic sulle finestre di FeliDesk contano come suoi (non puo' darsi permessi da solo).
@@ -139,8 +175,8 @@ COSA NON C'E' (ancora)
 - Gli aggiornamenti automatici: si aggiorna scaricando la nuova versione.
 - I nomi accanto ai puntatori si vedono anche nell'immagine trasmessa (Windows li esclude, X11 non
   lo permette), e il puntatore di sistema non cambia colore come su Windows.
-- La tastiera "automatica" tra layout diversi (Windows -> Windows c'e'): da Linux i tasti arrivano
-  come tasti.
+- niri e' stato provato dentro un'altra sessione, senza monitor e senza scheda video vera: mai su
+  un PC con niri acceso su un monitor.
 - L'icona vicino all'orologio non e' mai stata vista in un pannello vero.
 - Mai provato su un monitor vero con piu' schermi e su tutti i desktop (GNOME, KDE...): le prove sono
   su schermi virtuali. Se qualcosa non va, dimmi cosa e su quale desktop.

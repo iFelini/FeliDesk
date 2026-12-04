@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -20,6 +21,10 @@ namespace fd::video {
 
 inline constexpr uint64_t kGapTimeoutMs = 250;
 inline constexpr uint64_t kKeyRequestIntervalMs = 500;
+// A key frame is large and the sender makes one unasked when a connection begins: asking while one
+// is arriving only puts another behind it, and everything else behind both.
+inline constexpr uint64_t kKeyArrivingMs = 1000;  // since the last part of one came
+inline constexpr uint64_t kKeyGraceMs = 1500;     // after the start, with nothing at all coming
 inline constexpr size_t kMaxPendingFrames = 240;
 // Far more than a line can have on its way, far less than 240 frames of the largest size.
 inline constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
@@ -30,6 +35,16 @@ struct ReceiverStats {
     double kbps = 0;
     double decodeMs = 0;
     double latencyMs = -1;  // capture on the host to decoded here
+    // Where the delay of a picture comes from (Linux; -1 where unknown), averaged over the latest ones
+    double arrivalMs = -1;  // capture on the other computer to whole here: its work and the network
+    double queueMs = -1;    // whole here to the start of decoding
+    double colourMs = -1;   // turning the decoded picture into colours
+    double drawMs = -1;     // ready to on the screen
+    double totalMs = -1;    // capture on the other computer to on the screen here
+    double shownFps = 0;    // pictures that reached the screen in the last second
+    uint64_t framesSkipped = 0;  // decoded only for those after them, to catch up
+    // what a host on Linux says of its own share (-1 where the other computer does not say)
+    double hostCaptureMs = -1, hostColourMs = -1, hostEncodeMs = -1;
     uint64_t framesDecoded = 0;
     uint64_t framesLost = 0;
     bool hardwareDecoder = false;
@@ -59,8 +74,13 @@ public:
     // Locks the newest picture while `use` runs. Returns false if there is none yet.
     bool withFrame(const std::function<void(ID3D11Texture2D*, int width, int height)>& use);
 #else
-    // Locks the newest picture (BGRA) while `use` runs. Returns false if there is none yet.
+    // Hands the newest picture (BGRA) to `use`; it stays as it is while `use` runs, and decoding goes on
+    // meanwhile. Returns false if there is none yet.
     bool withFrame(const std::function<void(const Image& picture)>& use);
+    // The window has put a picture on the screen, for the measure of the delay.
+    void shown(const PictureTimes& picture);
+    // What the other computer reports of its own work.
+    void hostTimings(double captureMs, double colourMs, double encodeMs);
 #endif
     ReceiverStats stats();
     size_t waitingBytes();  // held for frames not shown yet
@@ -72,10 +92,16 @@ private:
         std::vector<bool> have;
         uint16_t received = 0;
         uint64_t completedMs = 0;
+        uint64_t completedUs = 0;
         bool complete() const { return received == have.size(); }
     };
     void run();
     bool takeNext(Frame& out);
+    bool keyWanted(uint64_t now);                // with mutex_ held: ask the sender for a key frame now?
+#ifndef _WIN32
+    int readyAhead() const;                      // with mutex_ held: frames that wait only for the decoder
+    void acknowledge(uint32_t frame, uint64_t captureUs);  // tells `arrived_`, once for the newest
+#endif
 #ifdef _WIN32
     void present(const DecodedImage& image);
 #endif
@@ -91,6 +117,10 @@ private:
     bool needKey_ = true;
     bool restart_ = false;
     uint64_t lastKeyRequest_ = 0;
+    uint64_t startedMs_ = 0;        // when this connection began (with mutex_, as the next three)
+    uint64_t keyPartMs_ = 0;        // when part of a key frame that is not whole yet last came
+    bool otherFrames_ = false;      // whole frames of the other kind came while a key frame was needed
+    int keyAsks_ = 0;               // in a row, without one having come
     uint64_t bytes_ = 0, lost_ = 0;
 
     std::mutex outputMutex_;
@@ -104,8 +134,15 @@ private:
     int front_ = -1;
     int frontW_ = 0, frontH_ = 0;
 #else
-    Image front_;  // the newest picture, BGRA
-    bool haveFront_ = false;
+    std::shared_ptr<Image> front_;  // the newest picture, BGRA; never written to once it is here
+    std::mutex ackMutex_;
+    uint32_t acked_ = 0;
+    bool ackedAny_ = false;
+    std::mutex timesMutex_;  // guards what follows
+    ReceiverStats times_;    // only the fields of the delay
+    uint32_t shownFrame_ = 0;
+    uint64_t shownAtUs_ = 0;
+    int shownCount_ = 0;
 #endif
 
     ReceiverStats stats_;

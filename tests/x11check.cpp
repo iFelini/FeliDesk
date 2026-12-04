@@ -3,10 +3,6 @@
 //
 //   Xvfb :77 -screen 0 1280x720x24 &
 //   DISPLAY=:77 felidesk_x11check
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
-#include <X11/keysym.h>
-
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +10,15 @@
 #include <thread>
 #include <vector>
 
+#include "input/remote_guard.h"
 #include "x11/x11_display.h"
+
+// Xlib last: its macros must not reach the headers above
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/XInput.h>
+#include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
 
 using namespace fd;
 
@@ -276,6 +280,49 @@ int main() {
     }
     d->typeCharacter(U'\n');
     d->typeCharacter(0);  // controls are not typed
+
+#ifdef FD_CHECK_GUARD
+    // ---- the mouse of the person at this computer, told from what the remote side moves
+    {
+        int count = 0;
+        XDeviceInfo* list = XListInputDevices(x, &count);
+        XID mouse = 0;  // a pointer device that is not XTest's: what the owner's mouse is to the server
+        for (int i = 0; i < count; ++i)
+            if (list[i].use == IsXExtensionPointer && !std::strstr(list[i].name, "XTEST")) mouse = list[i].id;
+        XFreeDeviceList(list);
+        XDevice* device = mouse ? XOpenDevice(x, mouse) : nullptr;
+        if (!device) {
+            std::printf("(no pointer device of its own on this server: the owner's mouse is not checked)\n");
+        } else {
+            input::RemoteControlScope controlled;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            auto owner = [&](int dx) {
+                int along[2] = {dx, 0};
+                XTestFakeDeviceMotionEvent(x, device, True, 0, along, 2, 0);
+            };
+            auto settle = [&](int ms) {
+                XSync(x, False);
+                std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            };
+            // a sensor trembling by one pixel while the remote side moves the pointer far and fast
+            bool paused = false;
+            for (int i = 0; i < 6; ++i) {
+                owner(i % 2 ? -1 : 1);
+                XTestFakeMotionEvent(x, -1, 100 + (i % 2) * 500, 100 + (i % 3) * 150, 0);
+                settle(400);
+                paused = paused || input::ownerMouse().active(steadyMs());
+            }
+            check(!paused, "a mouse of the owner trembling does not pause the remote side");
+            for (int i = 0; i < 5; ++i) {
+                owner(8);
+                settle(20);
+            }
+            settle(200);
+            check(input::ownerMouse().active(steadyMs()), "the owner moving their mouse has it to themselves");
+            XCloseDevice(x, device);
+        }
+    }
+#endif
 
     XDestroyWindow(x, win);
     XCloseDisplay(x);

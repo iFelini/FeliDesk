@@ -10,8 +10,10 @@ namespace fd::x11 {
 class InputWatcher {
 public:
     struct Callbacks {
-        // The pointer moved (`motion`) or a button was pressed or released, at x,y on the X screen.
-        std::function<void(bool injected, bool motion, int x, int y)> pointer;
+        // The pointer moved (`motion`) or a button was pressed or released, at x,y on the X screen. x,y are
+        // where it is by the time this is told, which may be further on than this event took it: `moved` is
+        // how far the device of a movement itself went, in pixels, or -1 if it does not tell.
+        std::function<void(bool injected, bool motion, int x, int y, int moved)> pointer;
         // A key was pressed or released.
         std::function<void(bool injected)> key;
     };

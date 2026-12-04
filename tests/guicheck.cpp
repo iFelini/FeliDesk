@@ -5,7 +5,16 @@
 //   guicheck shot FILE.png [TITLE]     picture of the screen (or of the window with that title)
 //   guicheck click X Y                 moves the pointer (screen pixels) and clicks
 //   guicheck move X Y
-//   guicheck type TEXT                 types letters, digits and spaces
+//   guicheck own-click X Y             a click with a mouse of this screen that is not that of XTest: during a
+//                                      session FeliDesk takes it for the person's own
+//   guicheck moves X1 Y1 X2 Y2         two movements right after each other
+//   guicheck down|up N                 a button of the mouse pressed or released
+//   guicheck hold|let-go NAME          a key held down, and released
+//   guicheck chord CODE...             keys by their place (evdev codes: KEY_Q is 16): pressed in this order,
+//                                      released in the opposite one
+//   guicheck lost-press TITLE X Y [N]  the window is told of a press whose release never comes
+//   guicheck lost-key TITLE NAME       the same for a key
+//   guicheck type TEXT                types letters, digits and spaces
 //   guicheck key NAME                  one key by its X name (Return, Tab, Escape ...)
 //   guicheck pixel X Y                 prints "R G B" of a pixel of the screen
 //   guicheck colors [TITLE]            prints the number of different colours of the window (a drawn window has many)
@@ -16,7 +25,14 @@
 //                                      puts every window in a frame, shows it a moment later, obeys the size
 //                                      limits a window declares and gives it the focus. Without it an X server
 //                                      of the tests shows windows at once, which no desktop does.
+//   guicheck compositor SECONDS        says for that long that a program composes the screen (_NET_WM_CM_S0),
+//                                      as on the desktops that show what is transparent in a window
+//   guicheck corners TITLE [FILE.png]  the window as a compositor that ignores the shape extension (that of
+//                                      niri) would show it: "depth N corners A A A A top A centre A", how
+//                                      opaque the picture is there; with FILE its picture over magenta
 //   guicheck windows                   lists the windows of the screen: "ID WxH+X+Y TITLE"
+//   guicheck floats TITLE              what the window tells the desktop of its size, and whether niri would
+//                                      float it: "min WxH max WxH type NAME [transient] -> floating|tiled"
 #include <cairo.h>
 
 #include <algorithm>
@@ -32,6 +48,7 @@
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/extensions/XInput.h>
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
 
@@ -373,6 +390,80 @@ int main(int argc, char** argv) {
         return drop(w, std::vector<std::string>(argv + 3, argv + argc));
     }
     if (cmd == "wm" && argc >= 3) return manage(std::atoi(argv[2]));
+    if (cmd == "floats" && argc >= 3) {
+        const ::Window w = find(argv[2]);
+        if (!w) {
+            std::fprintf(stderr, "nessuna finestra \"%s\"\n", argv[2]);
+            return 1;
+        }
+        XSizeHints hints{};
+        long supplied = 0;
+        if (!XGetWMNormalHints(gDisplay, w, &hints, &supplied)) hints.flags = 0;
+        const int minW = hints.flags & PMinSize ? hints.min_width : 0, minH = hints.flags & PMinSize ? hints.min_height : 0;
+        const int maxW = hints.flags & PMaxSize ? hints.max_width : 0, maxH = hints.flags & PMaxSize ? hints.max_height : 0;
+        std::string type = "none";
+        Atom actual;
+        int format = 0;
+        unsigned long count = 0, left = 0;
+        unsigned char* data = nullptr;
+        if (XGetWindowProperty(gDisplay, w, XInternAtom(gDisplay, "_NET_WM_WINDOW_TYPE", False), 0, 1, False, AnyPropertyType, &actual,
+                               &format, &count, &left, &data) == Success &&
+            data && count) {
+            char* name = XGetAtomName(gDisplay, *reinterpret_cast<Atom*>(data));
+            if (name) type = name;
+            if (name) XFree(name);
+        }
+        if (data) XFree(data);
+        ::Window parent = 0;
+        const bool transient = XGetTransientForHint(gDisplay, w, &parent) != 0;
+        const Geometry g = geometryOf(w);
+        // niri floats a window with a parent, or whose height cannot change (xwayland-satellite passes the
+        // limits on as they are); what is declared must also be the size the window has
+        const bool floating = transient || (minH > 0 && minH == maxH);
+        std::printf("size %ux%u min %dx%d max %dx%d type %s%s -> %s\n", g.w, g.h, minW, minH, maxW, maxH, type.c_str(),
+                    transient ? " transient" : "", floating ? "floating" : "tiled");
+        return 0;
+    }
+    if (cmd == "compositor" && argc >= 3) {
+        const ::Window me = XCreateSimpleWindow(gDisplay, DefaultRootWindow(gDisplay), 0, 0, 1, 1, 0, 0, 0);
+        XSetSelectionOwner(gDisplay, XInternAtom(gDisplay, "_NET_WM_CM_S0", False), me, CurrentTime);
+        XSync(gDisplay, False);
+        std::this_thread::sleep_for(std::chrono::seconds(std::atoi(argv[2])));
+        return 0;
+    }
+    if (cmd == "corners" && argc >= 3) {
+        const ::Window w = find(argv[2]);
+        XWindowAttributes a{};
+        if (!w || !XGetWindowAttributes(gDisplay, w, &a)) {
+            std::fprintf(stderr, "nessuna finestra \"%s\"\n", argv[2]);
+            return 1;
+        }
+        XImage* img = XGetImage(gDisplay, w, 0, 0, static_cast<unsigned>(a.width), static_cast<unsigned>(a.height), AllPlanes, ZPixmap);
+        if (!img) return 1;
+        // without a picture of its own opacity (depth 24) a window is opaque all over
+        auto opacity = [&](int x, int y) { return a.depth == 32 ? static_cast<int>(XGetPixel(img, x, y) >> 24) : 255; };
+        std::printf("depth %d corners %d %d %d %d top %d centre %d\n", a.depth, opacity(1, 1), opacity(a.width - 2, 1),
+                    opacity(1, a.height - 2), opacity(a.width - 2, a.height - 2), opacity(a.width / 2, 1), opacity(a.width / 2, a.height / 2));
+        if (argc >= 4) {
+            cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, a.width, a.height);
+            unsigned char* dst = cairo_image_surface_get_data(s);
+            const int stride = cairo_image_surface_get_stride(s);
+            for (int y = 0; y < a.height; ++y)
+                for (int x = 0; x < a.width; ++x) {
+                    const auto p = static_cast<uint32_t>(XGetPixel(img, x, y));
+                    const uint32_t rest = 255u - static_cast<uint32_t>(opacity(x, y));
+                    // the colours of a window with opacity are already multiplied by it
+                    const uint32_t r = std::min(255u, ((p >> 16) & 0xFF) + rest), g = (p >> 8) & 0xFF,
+                                   b = std::min(255u, (p & 0xFF) + rest);
+                    reinterpret_cast<uint32_t*>(dst + y * stride)[x] = 0xFF000000u | r << 16 | g << 8 | b;
+                }
+            cairo_surface_mark_dirty(s);
+            cairo_surface_write_to_png(s, argv[3]);
+            cairo_surface_destroy(s);
+        }
+        XDestroyImage(img);
+        return 0;
+    }
     if (cmd == "windows") {
         std::vector<::Window> all;
         walk(DefaultRootWindow(gDisplay), all);
@@ -461,9 +552,100 @@ int main(int argc, char** argv) {
         click(std::atoi(argv[2]), std::atoi(argv[3]));
         return 0;
     }
+    if (cmd == "own-click" && argc >= 4) {
+        int count = 0;
+        XDeviceInfo* list = XListInputDevices(gDisplay, &count);
+        XID mouse = 0;
+        for (int i = 0; i < count; ++i)
+            if (list[i].use == IsXExtensionPointer && !std::strstr(list[i].name, "XTEST")) mouse = list[i].id;
+        XFreeDeviceList(list);
+        XDevice* device = mouse ? XOpenDevice(gDisplay, mouse) : nullptr;
+        if (!device) {
+            std::fputs("nessun mouse oltre a quello di XTest\n", stderr);
+            return 1;
+        }
+        XTestFakeMotionEvent(gDisplay, -1, std::atoi(argv[2]), std::atoi(argv[3]), 0);
+        XSync(gDisplay, False);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        XTestFakeDeviceButtonEvent(gDisplay, device, 1, True, nullptr, 0, 0);
+        XSync(gDisplay, False);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        XTestFakeDeviceButtonEvent(gDisplay, device, 1, False, nullptr, 0, 0);
+        XSync(gDisplay, False);
+        XCloseDevice(gDisplay, device);
+        return 0;
+    }
     if (cmd == "move" && argc >= 4) {
         XTestFakeMotionEvent(gDisplay, -1, std::atoi(argv[2]), std::atoi(argv[3]), 0);
         XFlush(gDisplay);
+        return 0;
+    }
+    if (cmd == "moves" && argc >= 6) {
+        // two movements one right after the other, as of a mouse that stops short
+        XTestFakeMotionEvent(gDisplay, -1, std::atoi(argv[2]), std::atoi(argv[3]), 0);
+        XFlush(gDisplay);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        XTestFakeMotionEvent(gDisplay, -1, std::atoi(argv[4]), std::atoi(argv[5]), 0);
+        XFlush(gDisplay);
+        return 0;
+    }
+    if ((cmd == "hold" || cmd == "let-go") && argc >= 3) {
+        const KeySym sym = XStringToKeysym(argv[2]);
+        if (sym == NoSymbol) return 2;
+        XTestFakeKeyEvent(gDisplay, XKeysymToKeycode(gDisplay, sym), cmd == "hold" ? True : False, 0);
+        XFlush(gDisplay);
+        return 0;
+    }
+    if (cmd == "chord" && argc >= 3) {
+        // by place, whatever the layout of this screen writes there
+        for (int i = 2; i < argc; ++i) XTestFakeKeyEvent(gDisplay, static_cast<unsigned>(std::atoi(argv[i]) + 8), True, 0);
+        XFlush(gDisplay);
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        for (int i = argc - 1; i >= 2; --i) XTestFakeKeyEvent(gDisplay, static_cast<unsigned>(std::atoi(argv[i]) + 8), False, 0);
+        XFlush(gDisplay);
+        return 0;
+    }
+    if ((cmd == "down" || cmd == "up") && argc >= 3) {
+        XTestFakeButtonEvent(gDisplay, static_cast<unsigned>(std::atoi(argv[2])), cmd == "down" ? True : False, 0);
+        XFlush(gDisplay);
+        return 0;
+    }
+    if ((cmd == "lost-press" && argc >= 5) || (cmd == "lost-key" && argc >= 4)) {
+        // A press whose release never comes, as when the desktop takes the mouse or the keyboard away while
+        // it is held: the window is told of the press, while the devices of this screen hold nothing.
+        const ::Window w = find(argv[2]);
+        if (!w) {
+            std::fprintf(stderr, "nessuna finestra \"%s\"\n", argv[2]);
+            return 1;
+        }
+        const Geometry g = geometryOf(w);
+        XEvent e{};
+        if (cmd == "lost-press") {
+            const int x = std::atoi(argv[3]), y = std::atoi(argv[4]);
+            XTestFakeMotionEvent(gDisplay, -1, x, y, 0);
+            XSync(gDisplay, False);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            e.xbutton.type = ButtonPress;
+            e.xbutton.window = w;
+            e.xbutton.root = DefaultRootWindow(gDisplay);
+            e.xbutton.x = x - g.x;
+            e.xbutton.y = y - g.y;
+            e.xbutton.x_root = x;
+            e.xbutton.y_root = y;
+            e.xbutton.button = argc >= 6 ? static_cast<unsigned>(std::atoi(argv[5])) : 1;
+            e.xbutton.same_screen = True;
+            XSendEvent(gDisplay, w, True, ButtonPressMask, &e);
+        } else {
+            const KeySym sym = XStringToKeysym(argv[3]);
+            if (sym == NoSymbol) return 2;
+            e.xkey.type = KeyPress;
+            e.xkey.window = w;
+            e.xkey.root = DefaultRootWindow(gDisplay);
+            e.xkey.keycode = XKeysymToKeycode(gDisplay, sym);
+            e.xkey.same_screen = True;
+            XSendEvent(gDisplay, w, True, KeyPressMask, &e);
+        }
+        XSync(gDisplay, False);
         return 0;
     }
     if (cmd == "type" && argc >= 3) {

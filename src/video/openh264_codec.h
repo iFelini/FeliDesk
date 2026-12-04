@@ -46,9 +46,11 @@ class CpuH264Decoder {
 public:
     static std::unique_ptr<CpuH264Decoder> create();
     ~CpuH264Decoder();
-    // Decodes a frame. Returns true with `out` filled (BGRA) when a picture came out.
-    // `failed` is set when the stream is damaged and a key frame is needed.
-    bool decode(const uint8_t* data, size_t size, Image& out, bool& failed);
+    // Decodes a frame. Returns true when a picture came out, with `out` filled (BGRA) unless `picture`
+    // is false: a frame that is only needed for those after it is not turned into colours.
+    // `failed` is set when the stream is damaged and a key frame is needed. `colourMs`, if given,
+    // receives the time spent on the colours.
+    bool decode(const uint8_t* data, size_t size, Image& out, bool& failed, bool picture = true, double* colourMs = nullptr);
 
 private:
     CpuH264Decoder() = default;

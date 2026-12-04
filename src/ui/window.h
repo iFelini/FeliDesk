@@ -69,6 +69,7 @@ protected:
     HWND hwnd_ = nullptr;
     WindowOptions options_;
     bool vsync_ = true;
+    bool atOnce_ = false;  // without vsync: present without waiting for the screen to be refreshed
 
 private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -113,9 +114,23 @@ protected:
     virtual void draw(Ui& ui) = 0;
     virtual void onClose() { destroy(); }
     virtual void onDestroyed() {}
+    // The frame just drawn is on the screen.
+    virtual void presented() {}
     // Every event of the X server for this window, before the interface sees it (an XEvent*): true if
     // it was dealt with here and the interface must not see it.
     virtual bool onRaw(void* xevent) { return false; }
+    // Whether the keys must come as they are, before the input method of the desktop takes in dead keys
+    // and sequences to compose.
+    virtual bool wantsRawKeys() { return false; }
+    // What a key press writes (an XEvent*), UTF-8, with the dead keys before it. Once for each press.
+    std::string textOf(void* xevent);
+    void* xDisplay() const;  // the connection with the X server of the windows (an Xlib Display*)
+    // Called at every round of the main loop. Returns how long, in ms, the loop may wait at most before
+    // calling again (-1: nothing is due).
+    virtual int everyRound() { return -1; }
+    // What the X server says is held right now, if nothing newer is waiting to be handled (false then): the
+    // mask of the buttons, where the pointer is over the window (DIPs), and the keys, one bit each.
+    bool heldNow(unsigned& buttons, float& x, float& y, char (&keys)[32]) const;
     // Files dragged into the window (with acceptDrops): whether they would be taken now, and what to do
     // with them. The paths are those of files of this computer.
     virtual bool acceptsDrop() { return false; }

@@ -48,6 +48,9 @@ kill $XPID 2>/dev/null; wait $XPID 2>/dev/null; trap - EXIT
 run try-linux     sh "$(dirname "$0")/try-linux.sh" "$BIN/felidesk" "$BIN/felidesk_xprobe"
 [ -x "$BIN/felidesk_guicheck" ] && run try-gui env FD_SINKS="${SINKS:-}" sh "$(dirname "$0")/try-gui.sh" "$BIN"
 [ -x "$BIN/felidesk_guicheck" ] && run try-gui-wm env FD_WM=1 sh "$(dirname "$0")/try-gui.sh" "$BIN"
+[ -x "$BIN/felidesk_guicheck" ] && run try-gui-composited env FD_COMPOSITED=1 sh "$(dirname "$0")/try-gui.sh" "$BIN"
+[ -x "$BIN/felidesk_guicheck" ] && run try-mouse sh "$(dirname "$0")/try-mouse.sh" "$BIN"
+[ -x "$BIN/felidesk_guicheck" ] && run try-keyboard sh "$(dirname "$0")/try-keyboard.sh" "$BIN"
 [ -n "${SINKS:-}" ] && pkill -f "pulseaudio.*felidesk-pa" 2>/dev/null
 run try-wayland   sh "$(dirname "$0")/try-wayland.sh" "$BIN"
 if [ -x "$BIN/felidesk_traycheck" ] && command -v dbus-run-session >/dev/null 2>&1; then

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.12.2 LANGUAGES C CXX)
+project(FeliDesk VERSION 1.13.0 LANGUAGES C CXX)
 
 if(WIN32)
   if(NOT MSVC)
@@ -232,6 +232,7 @@ if(X11LIBS_FOUND)
     target_sources(fd_core PRIVATE src/input/injector_x11.cpp src/input/remote_guard_x11.cpp src/input/remote_guard.cpp
       src/input/clipboard_x11.cpp src/input/keyboard_linux.cpp src/audio/apps_linux.cpp src/audio/mix.cpp
       src/session/engine.cpp src/session/session.cpp src/session/host_session.cpp src/session/viewer_session.cpp)
+    target_compile_definitions(felidesk_x11check PRIVATE FD_CHECK_GUARD=1)  # the guard is in: the owner's mouse too
     # being controlled on the Wayland desktops that offer it (niri, Sway, Hyprland): their protocols for taking the
     # picture of the screen and for a mouse and a keyboard, whose descriptions are in protocols/
     pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client xkbcommon)

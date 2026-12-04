@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <string>
 
@@ -274,10 +275,49 @@ void testCodec() {
         CHECK(!e->encode(yuv, 0, false, none));
     }
 }
+// Turned screens. A square drawn where each turn was seen (on Sway) to put the top left of what the person
+// sees must come to the top left; and every pixel must come from the place panelPlace names.
+void testTurned() {
+    constexpr int w = 320, h = 180;
+    // where in the panel the top left of the picture lies, for each transform: right edge, bottom edge
+    constexpr bool right[8] = {false, false, true, true, true, false, false, true};
+    constexpr bool bottom[8] = {false, true, true, false, false, false, true, true};
+    for (int t = 0; t < 8; ++t) {
+        Image panel = makeBgra(w, h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                uint8_t* p = panel.plane[0].data() + static_cast<size_t>(y) * panel.stride[0] + x * 4;
+                p[0] = static_cast<uint8_t>(x), p[1] = static_cast<uint8_t>(y), p[2] = static_cast<uint8_t>(x >> 8), p[3] = 255;
+            }
+        Image up;
+        uprightBgra(panel, t, up);
+        const bool quarter = t % 2 == 1;
+        check(up.width == (quarter ? h : w) && up.height == (quarter ? w : h), "size of a turned picture");
+        int px = -1, py = -1;
+        panelPlace(t, w, h, 0, 0, px, py);
+        check(px == (right[t] ? w - 1 : 0) && py == (bottom[t] ? h - 1 : 0), "corner of a turned picture");
+        bool same = true;
+        for (int y = 0; y < up.height && same; ++y)
+            for (int x = 0; x < up.width && same; ++x) {
+                panelPlace(t, w, h, x, y, px, py);
+                same = px >= 0 && px < w && py >= 0 && py < h &&
+                       std::memcmp(up.plane[0].data() + static_cast<size_t>(y) * up.stride[0] + x * 4,
+                                   panel.plane[0].data() + static_cast<size_t>(py) * panel.stride[0] + px * 4, 4) == 0;
+            }
+        check(same, "pixels of a turned picture");
+        // a quarter turn, not a mirror image, for 0..3: one step right and one step down keep their hand
+        int ax = 0, ay = 0, bx = 0, by = 0, ox = 0, oy = 0;
+        panelPlace(t, w, h, 10, 10, ox, oy);
+        panelPlace(t, w, h, 11, 10, ax, ay);
+        panelPlace(t, w, h, 10, 11, bx, by);
+        check(((ax - ox) * (by - oy) - (ay - oy) * (bx - ox)) == (t < 4 ? 1 : -1), "hand of a turned picture");
+    }
+}
 }  // namespace
 
 int main() {
     testColour();
+    testTurned();
     testCodec();
     std::printf("%d checks, %d failure%s\n", gChecks, gFailures, gFailures == 1 ? "" : "s");
     return gFailures ? 1 : 0;

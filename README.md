@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  Windows 10/11 x64 · C++20 · English and Italian
+  Windows 10/11 x64 · Linux x86_64 (preview) · C++20 · English and Italian
 </p>
 
 <p align="center">
@@ -110,10 +110,20 @@ A standalone server is also available:
 .\FeliDeskServer.exe --public-ip 203.0.113.7
 ```
 
+## Linux (preview)
+
+The same program, with the same window, runs on Linux x86_64 and connects to and from Windows.
+Being controlled works on X11 and, on Wayland, on compositors with the wlroots protocols (tried on
+Sway and niri, not on Hyprland); GNOME and KDE on Wayland can control others but not be controlled.
+Video is encoded in software and there are no automatic updates. It has been tried in virtual
+machines and on screenless desktops, not yet on a physical Linux PC. Downloads are the Linux
+pre-releases on the **Releases** page; build and test notes (in Italian) are in
+[docs/LINUX.md](docs/LINUX.md) and [docs/LEGGIMI-LINUX.txt](docs/LEGGIMI-LINUX.txt).
+
 ## Limitations
 
-- Windows only, x64. Developed and tested on Windows 11; Windows 10 (1809 or later) is the target
-  but has not been tested.
+- The rest of this page is about Windows, x64. Developed and tested on Windows 11; Windows 10
+  (1809 or later) is the target but has not been tested.
 - The UAC prompt, the lock screen and Ctrl+Alt+Del are not accessible, and windows running as
   administrator do not receive remote input.
 - One incoming session at a time, up to four outgoing.

@@ -24,7 +24,7 @@ cp "$ROOT/LICENSE" "$STAGE/"
 cp -r "$ROOT/licenses" "$STAGE/licenses"
 cp "$ROOT/docs/LEGGIMI-LINUX.txt" "$STAGE/LEGGIMI.txt"
 cp "$ROOT/scripts/install-linux.sh" "$STAGE/install.sh"
-cp "$ROOT/scripts/test-linux.sh" "$ROOT/scripts/try-linux.sh" "$ROOT/scripts/try-gui.sh" "$STAGE/prove/"
+for s in test-linux try-linux try-gui try-mouse try-keyboard try-wayland; do cp "$ROOT/scripts/$s.sh" "$STAGE/prove/"; done
 for f in "$BIN"/felidesk_*check "$BIN"/felidesk_xprobe "$BIN"/felidesk_selftest; do
   [ -x "$f" ] && cp "$f" "$STAGE/prove/"
 done

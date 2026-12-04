@@ -41,6 +41,7 @@ bool wanted() {
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <mutex>
 #include <set>
 #include <vector>
@@ -117,6 +118,20 @@ struct Compositor {
             }
             if (wl_display_read_events(display) < 0) return false;
         }
+    }
+
+    // Takes in what the compositor has said, without waiting: a program that never reads is cut off in the
+    // end, and one that only sends would not know. False if the connection is gone.
+    bool drain() {
+        while (wl_display_prepare_read(display) != 0)
+            if (wl_display_dispatch_pending(display) < 0) return false;
+        pollfd p{wl_display_get_fd(display), POLLIN, 0};
+        if (::poll(&p, 1, 0) > 0) {
+            if (wl_display_read_events(display) < 0) return false;
+        } else {
+            wl_display_cancel_read(display);
+        }
+        return wl_display_dispatch_pending(display) >= 0;
     }
 
     // Every request sent before has been answered
@@ -370,7 +385,9 @@ public:
         }
         zwlr_screencopy_frame_v1_destroy(request);
         wl_display_flush(c_.display);
-        if (ok) ok = convert(frame, out);
+        // the compositor gives the picture as the panel is mounted: a turned screen is stood up here
+        if (ok && !output->transform) ok = convert(frame, out);
+        else if (ok && (ok = convert(frame, panel_))) video::uprightBgra(panel_, output->transform, out);
         if (!ok) dropBuffer();
         return ok;
     }
@@ -399,16 +416,24 @@ public:
         placed_ = true;
         injected();
         zwlr_virtual_pointer_v1* p = pointer(o);
-        zwlr_virtual_pointer_v1_motion_absolute(p, time(), static_cast<uint32_t>(x_ - m.x), static_cast<uint32_t>(y_ - m.y),
-                                                static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height));
+        // a mouse of one output is told places of its panel: the compositor turns them as it turns the picture
+        int px = 0, py = 0;
+        video::panelPlace(o.transform, o.width, o.height, x_ - m.x, y_ - m.y, px, py);
+        zwlr_virtual_pointer_v1_motion_absolute(p, time(), static_cast<uint32_t>(px), static_cast<uint32_t>(py),
+                                                static_cast<uint32_t>(o.width), static_cast<uint32_t>(o.height));
         zwlr_virtual_pointer_v1_frame(p);
-        wl_display_flush(c_.display);
+        deliver();
     }
 
     void button(int index, bool down) override {
         std::lock_guard lock(lock_);
         sendButton(index, down);
-        wl_display_flush(c_.display);
+        deliver();
+    }
+
+    bool lost() const override {
+        std::lock_guard lock(lock_);
+        return lost_ || !c_.display || wl_display_get_error(c_.display) != 0;
     }
 
     void wheel(int delta, bool horizontal) override {
@@ -425,28 +450,46 @@ public:
         else
             zwlr_virtual_pointer_v1_axis(p, time(), axis, wl_fixed_from_double(turned * 15));
         zwlr_virtual_pointer_v1_frame(p);
-        wl_display_flush(c_.display);
+        deliver();
     }
 
     void key(int evdev, bool down) override {
         std::lock_guard lock(lock_);
         if (evdev <= 0 || evdev + 8 > static_cast<int>(xkb_keymap_max_keycode(map_))) return;
-        if (down)
-            keys_.insert(evdev);
-        else if (!keys_.erase(evdev))
-            return;
+        // A viewer tells a held key again and again; the programs here repeat it by themselves, and told
+        // twice it would count twice in the state of Shift and the others, and never end there.
+        if (down ? !keys_.insert(evdev).second : !keys_.erase(evdev)) return;
         sendKey(evdev, down);
-        wl_display_flush(c_.display);
+        deliver();
     }
 
-    // A character whatever the layout: for a moment the keyboard of this program has a map with that one key
+    int keyWriting(unsigned long symbol) override {
+        std::lock_guard lock(lock_);
+        const xkb_layout_index_t layouts = xkb_keymap_num_layouts(map_);
+        const xkb_layout_index_t now = xkb_state_serialize_layout(state_, XKB_STATE_LAYOUT_EFFECTIVE);
+        for (xkb_layout_index_t turn = 0; turn <= layouts; ++turn) {
+            const xkb_layout_index_t layout = turn ? turn - 1 : now;  // the layout in use first
+            for (xkb_keycode_t code = xkb_keymap_min_keycode(map_); code <= lastKey(); ++code) {
+                const xkb_keysym_t* symbols = nullptr;
+                if (xkb_keymap_key_get_syms_by_level(map_, code, layout, 0, &symbols) == 1 && symbols[0] == symbol)
+                    return static_cast<int>(code) - 8;
+            }
+        }
+        return 0;
+    }
+
+    // A character whatever the layout: on its own key of the session's map when it has one, else for a
+    // moment the keyboard of this program has a map with that one key
     void typeCharacter(char32_t character) override {
         std::lock_guard lock(lock_);
         const xkb_keysym_t symbol = character == U'\n' || character == U'\r' ? XKB_KEY_Return
                                     : character == U'\t'                    ? XKB_KEY_Tab
+                                    : character == 0x20AC                   ? XKB_KEY_EuroSign
                                                                             : xkb_utf32_to_keysym(static_cast<uint32_t>(character));
+        if (symbol == XKB_KEY_NoSymbol) return;
+        if (typeOnOwnKey(symbol)) return;
         char name[64] = {};
-        if (symbol == XKB_KEY_NoSymbol || xkb_keysym_get_name(symbol, name, sizeof name) <= 0) return;
+        if (xkb_keysym_get_name(symbol, name, sizeof name) <= 0) return;
         const std::string one = "xkb_keymap {\n"
                                 "xkb_keycodes \"felidesk\" { minimum = 8; maximum = 255; <I9> = 9; };\n"
                                 "xkb_types \"felidesk\" { include \"complete\" };\n"
@@ -460,14 +503,14 @@ public:
         zwp_virtual_keyboard_v1_key(virtualKeyboard_, time(), 1, WL_KEYBOARD_KEY_STATE_RELEASED);
         sendKeymap(c_.keymap);
         sendModifiers();
-        wl_display_flush(c_.display);
+        deliver();
     }
 
     void releaseButtons() override {
         std::lock_guard lock(lock_);
-        const std::set<int> held = buttons_;
-        for (int b : held) sendButton(b, false);
-        if (c_.display) wl_display_flush(c_.display);
+        const auto held = buttons_;
+        for (const auto& [index, _] : held) sendButton(index, false);
+        if (c_.display) deliver();
     }
 
     bool buttonsHeld() const override {
@@ -478,11 +521,18 @@ public:
     void releaseAll() override {
         releaseButtons();
         std::lock_guard lock(lock_);
-        if (!virtualKeyboard_) return;
+        if (!virtualKeyboard_ || !state_) return;
         const std::set<int> held = keys_;
         keys_.clear();
         for (int k : held) sendKey(k, false);
-        wl_display_flush(c_.display);
+        // nothing is held now, whatever the count of the keys says; what is locked (Caps Lock) stays
+        const xkb_mod_mask_t locked = xkb_state_serialize_mods(state_, XKB_STATE_MODS_LOCKED);
+        const xkb_layout_index_t layout = xkb_state_serialize_layout(state_, XKB_STATE_LAYOUT_LOCKED);
+        xkb_state_unref(state_);
+        state_ = xkb_state_new(map_);
+        xkb_state_update_mask(state_, 0, 0, locked, 0, 0, layout);
+        sendModifiers();
+        deliver();
     }
 
 private:
@@ -596,16 +646,33 @@ private:
         return pointer(*c_.outputs[std::min(current_, c_.outputs.size() - 1)]);
     }
 
+    // What was asked goes out now, and what the compositor had to say comes in
+    void deliver() {
+        wl_display_flush(c_.display);
+        if (!c_.drain()) lost_ = true;
+    }
+
+    bool known(const zwlr_virtual_pointer_v1* p) const {
+        for (const auto& o : c_.outputs)
+            if (o->pointer == p) return true;
+        return false;
+    }
+
     void sendButton(int index, bool down) {
         // 0 left, 1 right, 2 middle, 3 back, 4 forward -> the codes of the kernel
         static const uint32_t codes[] = {0x110, 0x111, 0x112, 0x113, 0x114};
         if (index < 0 || index > 4) return;
         zwlr_virtual_pointer_v1* p = currentPointer();
         if (!p) return;
-        if (down)
-            buttons_.insert(index);
-        else if (!buttons_.erase(index))
-            return;
+        if (down) {
+            if (!buttons_.emplace(index, p).second) return;  // held already
+        } else {
+            const auto held = buttons_.find(index);
+            if (held == buttons_.end()) return;
+            // by the mouse that pressed it, also after a drag onto another output
+            if (known(held->second)) p = held->second;
+            buttons_.erase(held);
+        }
         injected();
         zwlr_virtual_pointer_v1_button(p, time(), codes[index], down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
         zwlr_virtual_pointer_v1_frame(p);
@@ -628,6 +695,47 @@ private:
                                           xkb_state_serialize_layout(state_, XKB_STATE_LAYOUT_EFFECTIVE));
     }
 
+    // The last key a character is looked for on. The map goes on past it (a key of its own for the euro
+    // sign, say), but programs that come through XWayland never receive what is typed there.
+    xkb_keycode_t lastKey() const { return std::min<xkb_keycode_t>(xkb_keymap_max_keycode(map_), 255); }
+
+    // With lock_ held. The character on a key of the map of the session, with Shift or AltGr told beside it
+    // as it takes (nothing locked: Caps Lock would turn the character into another). False if no key has it.
+    bool typeOnOwnKey(xkb_keysym_t symbol) {
+        const xkb_mod_index_t shift = xkb_keymap_mod_get_index(map_, XKB_MOD_NAME_SHIFT);
+        const xkb_mod_index_t third = xkb_keymap_mod_get_index(map_, "Mod5");
+        if (shift == XKB_MOD_INVALID || third == XKB_MOD_INVALID) return false;
+        const xkb_mod_mask_t tries[] = {0, 1u << shift, 1u << third, (1u << shift) | (1u << third)};
+        const xkb_layout_index_t layouts = xkb_keymap_num_layouts(map_);
+        const xkb_layout_index_t now = xkb_state_serialize_layout(state_, XKB_STATE_LAYOUT_EFFECTIVE);
+        xkb_state* probe = xkb_state_new(map_);
+        if (!probe) return false;
+        xkb_keycode_t found = 0;
+        xkb_mod_mask_t mods = 0;
+        xkb_layout_index_t layout = now;
+        for (xkb_layout_index_t turn = 0; turn <= layouts && !found; ++turn) {
+            layout = turn ? turn - 1 : now;  // the layout in use first
+            for (const xkb_mod_mask_t wanted : tries) {
+                xkb_state_update_mask(probe, wanted, 0, 0, 0, 0, layout);
+                for (xkb_keycode_t code = xkb_keymap_min_keycode(map_); code <= lastKey() && !found; ++code)
+                    if (!keys_.contains(static_cast<int>(code) - 8) && xkb_state_key_get_one_sym(probe, code) == symbol) found = code;
+                if (found) {
+                    mods = wanted;
+                    break;
+                }
+            }
+        }
+        xkb_state_unref(probe);
+        if (found < 9) return false;
+        injected();
+        zwp_virtual_keyboard_v1_modifiers(virtualKeyboard_, mods, 0, 0, layout);
+        zwp_virtual_keyboard_v1_key(virtualKeyboard_, time(), found - 8, WL_KEYBOARD_KEY_STATE_PRESSED);
+        zwp_virtual_keyboard_v1_key(virtualKeyboard_, time(), found - 8, WL_KEYBOARD_KEY_STATE_RELEASED);
+        sendModifiers();
+        deliver();
+        return true;
+    }
+
     // A key of a virtual keyboard says nothing of Shift and the others: they are told beside it
     void sendKey(int evdev, bool down) {
         injected();
@@ -648,7 +756,10 @@ private:
     size_t bufferSize_ = 0;
     int bufferW_ = 0, bufferH_ = 0, bufferStride_ = 0;
     uint32_t bufferFormat_ = 0;
-    std::set<int> keys_, buttons_;
+    video::Image panel_;                                // a turned screen before it is stood up
+    std::set<int> keys_;                               // evdev codes held
+    std::map<int, zwlr_virtual_pointer_v1*> buttons_;   // buttons held, each with the mouse that pressed it
+    bool lost_ = false;                                 // the compositor is gone
     size_t current_ = 0;
     int x_ = 0, y_ = 0;
     bool placed_ = false;
@@ -671,6 +782,29 @@ std::unique_ptr<x11::Display> openDisplay() {
     return d;
 }
 
+std::string sessionLayout() {
+    static std::mutex mutex;
+    static std::string name;
+    static uint64_t askedAt = 0;
+    std::lock_guard lock(mutex);
+    if (askedAt && steadyMs() - askedAt < 30'000) return name;
+    askedAt = steadyMs();
+    name.clear();
+    Compositor c;
+    if (!c.connect()) return name;
+    c.learnKeymap();
+    if (c.keymap.empty()) return name;
+    xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (!context) return name;
+    if (xkb_keymap* map = xkb_keymap_new_from_string(context, c.keymap.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS)) {
+        if (xkb_keymap_num_layouts(map) == 1)
+            if (const char* n = xkb_keymap_layout_get_name(map, 0)) name = n;
+        xkb_keymap_unref(map);
+    }
+    xkb_context_unref(context);
+    return name;
+}
+
 }  // namespace fd::wayland
 
 #else  // built without the Wayland libraries
@@ -678,6 +812,7 @@ std::unique_ptr<x11::Display> openDisplay() {
 namespace fd::wayland {
 bool controlSupported() { return false; }
 std::unique_ptr<x11::Display> openDisplay() { return nullptr; }
+std::string sessionLayout() { return {}; }
 }  // namespace fd::wayland
 
 #endif

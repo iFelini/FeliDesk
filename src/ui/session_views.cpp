@@ -341,6 +341,9 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
     float w = 340, h = 0;
     if (popup_ == Popup::Monitors) h = 24 + s.monitors.size() * 48.0f;
     if (popup_ == Popup::Quality) w = 420, h = s.hostSupportsHevc ? 290.0f : 238.0f;
+#ifdef _WIN32
+    if (popup_ == Popup::Quality && Canvas::canPresentAtOnce()) h += 64;
+#endif
     if (popup_ == Popup::Keys) h = 380;  // fits the smallest window
     if (popup_ == Popup::Audio) {
         if (!s.permissions.audio) {
@@ -407,6 +410,17 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
             prefs.hevc = codec == 1;
             session_->setPreferences(prefs);
         }
+#ifdef _WIN32
+        if (Canvas::canPresentAtOnce()) {
+            const int shown = row(tr(L"Immagine sullo schermo", L"Picture on screen"), "popup.present",
+                                  {tr(L"Subito", L"At once"), tr(L"Senza tagli", L"No tearing")}, atOnce_ ? 0 : 1);
+            if (shown != (atOnce_ ? 0 : 1)) {
+                atOnce_ = shown == 0;
+                App::get().engine().config().update([&](Settings& v) { v.pictureAtOnce = atOnce_; });
+                invalidate();
+            }
+        }
+#endif
     } else {
         const struct {
             const wchar_t* it;
@@ -444,9 +458,24 @@ void SessionWindow::popup(Ui& ui, const ViewerSnapshot& s) {
                in.takeTop(30, 6), {11.5f, Weight::Light, kTextDim, Align::Center, Align::Center, true});
 #else
         c.text(tr(L"Tastiera", L"Keyboard"), in.takeTop(18, 4), {12, Weight::Light, kTextDim});
-        c.text(tr(L"I tasti arrivano come tasti; quelli che non stanno su una tastiera da PC, come testo.",
-                  L"Keys arrive as keys; those with no place on a PC keyboard, as text."),
-               in.takeTop(70, 6), {11.5f, Weight::Light, kTextDim, Align::Center, Align::Center, true});
+        const int mode = ui.segmented("popup.keyboard", in.takeTop(36, 4),
+                                      {tr(L"Automatica", L"Automatic"), tr(L"Tasti fisici", L"Physical keys")},
+                                      physicalKeys_ ? 1 : 0);
+        if (mode != (physicalKeys_ ? 1 : 0)) {
+            releaseRemoteInput();
+            physicalKeys_ = mode == 1;
+            App::get().engine().config().update([&](Settings& v) { v.physicalKeys = physicalKeys_; });
+            invalidate();
+        }
+        c.text(physicalKeys_ ? tr(L"Ogni tasto è letto con il layout dell'altro PC (utile nei giochi).",
+                                  L"Each key is read with the other PC's layout (useful in games).")
+               : !session_->hostLayout()
+                   ? tr(L"L'altro PC non comunica il suo layout: riceve i caratteri che scrivi tu.",
+                        L"The other PC does not report its layout: it gets the characters you type.")
+               : !positional() ? tr(L"Layout diversi: l'altro PC riceve i caratteri che scrivi tu.",
+                                    L"Different layouts: the other PC gets the characters you type.")
+                               : tr(L"Stesso layout sui due PC.", L"Same layout on both PCs."),
+               in.takeTop(30, 6), {11.5f, Weight::Light, kTextDim, Align::Center, Align::Center, true});
 #endif
         int i = 0;
         for (const auto& combo : combos)
@@ -596,6 +625,25 @@ void SessionWindow::statsCard(Ui& ui, const ViewerSnapshot& s) {
     rows.push_back({L"Ping", rtt >= 0 ? std::to_wstring(rtt) + L" ms" : L"—"});
     swprintf_s(buf, L"%.1f ms", v.decodeMs);
     rows.push_back({tr(L"Decodifica", L"Decoding"), buf});
+#ifndef _WIN32
+    // where the delay comes from, stage by stage
+    auto stage = [&](const wchar_t* it, const wchar_t* en, double ms) {
+        if (ms < 0) return;
+        swprintf_s(buf, L"%.1f ms", ms);
+        rows.push_back({tr(it, en), buf});
+    };
+    stage(L"Rete (andata)", L"Network (one way)", rtt >= 0 ? rtt / 2.0 : -1);
+    stage(L"Cattura (là)", L"Capture (there)", v.hostCaptureMs);
+    stage(L"Colori (là)", L"Colours (there)", v.hostColourMs);
+    stage(L"Codifica (là)", L"Encoding (there)", v.hostEncodeMs);
+    stage(L"Da là a qui", L"From there to here", v.arrivalMs);
+    stage(L"Attesa qui", L"Waiting here", v.queueMs);
+    stage(L"Colori", L"Colours", v.colourMs);
+    stage(L"Disegno", L"Drawing", v.drawMs);
+    stage(L"Totale a schermo", L"Total to screen", v.totalMs);
+    swprintf_s(buf, L"%.0f · %llu", v.shownFps, static_cast<unsigned long long>(v.framesSkipped));
+    rows.push_back({tr(L"Mostrati · saltati", L"Shown · skipped"), buf});
+#endif
     rows.push_back({L"Codec", std::wstring(v.codec == Codec::Hevc ? L"H.265" : L"H.264") +
                                   (v.hardwareDecoder ? L" · GPU" : L" · CPU")});
     std::wstring route = p.localType.empty() ? L"—"

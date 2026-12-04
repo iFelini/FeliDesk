@@ -83,6 +83,7 @@ private:
     std::shared_ptr<ViewerSession> session_;
     std::shared_ptr<std::atomic<bool>> framePending_ = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<video::Converter> converter_;
+    std::unique_ptr<video::GpuHurry> hurry_;  // drawing goes ahead of what else keeps the card busy
     uint64_t deviceGeneration_ = 0;
     ChatPanel chat_;
     FilesPanel files_{true};

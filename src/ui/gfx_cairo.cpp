@@ -15,6 +15,7 @@
 #include "ui/gfx.h"
 #include "ui/icons.h"
 #include "ui/x11_present.h"
+#include "video/cpu_image.h"
 
 namespace fd::ui {
 namespace {
@@ -390,12 +391,25 @@ void Canvas::bitmap(const uint8_t* bgra, int width, int height, const Rect& r) {
 
 void Canvas::frame(const uint8_t* bgra, int width, int height, int stride, const Rect& r) {
     if (width <= 0 || height <= 0 || r.w <= 0 || r.h <= 0) return;
+    // The two by two filter of Cairo is quick (its "good" one takes longer than a whole frame lasts) but
+    // reads too few pixels below half size: a large reduction is first halved, as often as needed.
+    video::Image halved[2];
+    int turn = 0;
+    while (r.w * scale_ < width * 0.5f && width >= 4 && height >= 4) {
+        video::Image& next = halved[turn];
+        video::halveBgra(bgra, stride, width, height, next);
+        bgra = next.plane[0].data();
+        width = next.width;
+        height = next.height;
+        stride = next.stride[0];
+        turn = 1 - turn;
+    }
     cairo_surface_t* s = cairo_image_surface_create_for_data(const_cast<uint8_t*>(bgra), CAIRO_FORMAT_RGB24, width, height, stride);
     cairo_save(CR);
     cairo_translate(CR, r.x, r.y);
     cairo_scale(CR, r.w / width, r.h / height);
     cairo_set_source_surface(CR, s, 0, 0);
-    cairo_pattern_set_filter(cairo_get_source(CR), r.w < width ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BILINEAR);
+    cairo_pattern_set_filter(cairo_get_source(CR), CAIRO_FILTER_BILINEAR);
     cairo_pattern_set_extend(cairo_get_source(CR), CAIRO_EXTEND_PAD);
     cairo_rectangle(CR, 0, 0, width, height);
     cairo_fill(CR);

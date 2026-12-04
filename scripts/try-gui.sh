@@ -5,6 +5,8 @@
 #
 #   sh try-gui.sh /path/to/bin       (the folder with felidesk, felidesk_guicheck, felidesk_xprobe)
 #   SHOTS=/some/dir sh try-gui.sh .. keeps a picture of each step there
+#   FD_COMPOSITED=1 sh try-gui.sh .. says that the controlled screen is composed: the rounded windows are
+#                                    then transparent in their corners
 set -u
 BIN=${1:?path to the folder with the programs}
 FELIDESK=$BIN/felidesk
@@ -31,6 +33,10 @@ if [ -n "${FD_WM:-}" ]; then
   sleep 0.5
 fi
 DISPLAY=:77 "$XPROBE" paint 2060C0 120 > "$WORK/host-screen.log" 2>&1 & PIDS="$PIDS $!"
+if [ -n "${FD_COMPOSITED:-}" ]; then
+  DISPLAY=:77 "$G" compositor 200 > "$WORK/compositor.log" 2>&1 & PIDS="$PIDS $!"
+  sleep 0.5
+fi
 
 "$FELIDESK" server --data "$WORK/server" --port $PORT > "$WORK/server.log" 2>&1 & PIDS="$PIDS $!"
 sleep 3
@@ -88,6 +94,25 @@ DISPLAY=:78 "$G" click 620 552
 if DISPLAY=:77 "$G" wait "Connection request — FeliDesk" 15 > /dev/null; then ok "the request window opens on the controlled computer"; else bad "the request window opens on the controlled computer"; fi
 sleep 1
 shot :77 gui-3-request
+# a window of one size, which desktops that arrange windows by themselves leave floating
+floats() { # floats TITLE WHAT
+  F=$(DISPLAY=:77 "$G" floats "$1"); echo "    $2: $F"
+  if echo "$F" | awk '{ exit !($2 == $4 && $2 == $6 && $NF == "floating") }' && [ -n "$F" ]; then
+    ok "$2 is a floating window of one size"
+  else
+    bad "$2 is a floating window of one size"
+  fi
+}
+floats "Connection request — FeliDesk" "the request window"
+# on a composed screen the corners of the rounded windows hold nothing, also for a compositor that does not
+# look at the shape of windows: their picture itself is transparent there
+corners() { # corners TITLE WHAT NAME
+  [ -n "${FD_COMPOSITED:-}" ] || return 0
+  C=$(DISPLAY=:77 "$G" corners "$1" ${SHOTS:+"$SHOTS/$3.png"}); echo "    $2: $C"
+  echo "$C" | awk '{ exit !($2 == 32 && $4 == 0 && $5 == 0 && $6 == 0 && $7 == 0 && $9 > 200 && $11 > 200) }' &&
+    ok "$2: nothing in its corners" || bad "$2: nothing in its corners"
+}
+corners "Connection request — FeliDesk" "the request window" corners-request
 DISPLAY=:78 "$G" wait "FeliDesk — connection" 3 > /dev/null && ok "the other computer shows its waiting window" || bad "the other computer shows its waiting window"
 # the access to the files starts off: the person here turns it on for this session
 ON="49 123 255 14"
@@ -102,6 +127,8 @@ DISPLAY=:77 "$G" click 756 666   # Accept
 # --- the session
 if DISPLAY=:78 "$G" wait "FeliDesk — Host GUI" 20 > /dev/null; then ok "the session window opens on the viewer"; else bad "the session window opens on the viewer"; fi
 if DISPLAY=:77 "$G" wait "Remote session active — FeliDesk" 10 > /dev/null; then ok "the indicator is shown on the controlled computer"; else bad "the indicator is shown on the controlled computer"; fi
+floats "Remote session active — FeliDesk" "the island as it opens"
+corners "Remote session active — FeliDesk" "the island" corners-island
 sleep 4
 shot :78 gui-4-session
 shot :77 gui-4-host
@@ -163,6 +190,8 @@ DISPLAY=:77 "$G" click 737 40
 sleep 1
 HEIGHT=$(DISPLAY=:77 "$G" windows | awk '/Remote session active/ { split($2, a, /[x+]/); print a[2] }')
 [ "${HEIGHT:-0}" -gt 100 ] && ok "the chat panel opens on the indicator" || bad "the chat panel opens on the indicator (height ${HEIGHT:-?})"
+floats "Remote session active — FeliDesk" "the island with the chat open"
+corners "Remote session active — FeliDesk" "the island with the chat open" corners-chat
 BLUE="46 123 255 14"   # the colour of the bubble of a line of one's own
 HOSTBLUE=$(DISPLAY=:77 "$G" count "Remote session active — FeliDesk" $BLUE)
 SPOT=$(DISPLAY=:77 "$G" pixel 328 100)   # where a line of the other side appears, on the left
@@ -203,6 +232,20 @@ shot :78 gui-6b-dropped
 # --- the person at the controlled computer ends the session with the button of the indicator
 DISPLAY=:77 "$G" click 737 40   # chat closed again
 sleep 1
+# the island reduced, and opened again: floating, and round, in both sizes
+island() { DISPLAY=:77 "$G" windows | awk '/Remote session active/ { split($2, a, /[x+]/); print a[1], a[2], a[3], a[4] }'; }
+set -- $(island)
+DISPLAY=:77 "$G" own-click $(($3 + 528)) $(($4 + 32))   # Collapse: for the person here only
+sleep 1
+set -- $(island)
+shot :77 gui-6c-reduced
+[ "${1:-0}x${2:-0}" = 164x40 ] && ok "the island is reduced" || bad "the island is reduced (${1:-?}x${2:-?})"
+floats "Remote session active — FeliDesk" "the island reduced"
+corners "Remote session active — FeliDesk" "the island reduced" corners-pill
+DISPLAY=:77 "$G" own-click $(($3 + 144)) $(($4 + 20))   # opened again
+sleep 1
+set -- $(island)
+[ "${1:-0}x${2:-0}" = 680x64 ] && ok "and opened again" || bad "and opened again (${1:-?}x${2:-?})"
 if [ -n "${FD_WM:-}" ]; then
   DISPLAY=:77 "$G" key ctrl+alt+End   # the keys that end a session from anywhere
 else

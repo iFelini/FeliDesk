@@ -135,7 +135,7 @@ CpuH264Decoder::~CpuH264Decoder() {
     }
 }
 
-bool CpuH264Decoder::decode(const uint8_t* data, size_t size, Image& out, bool& failed) {
+bool CpuH264Decoder::decode(const uint8_t* data, size_t size, Image& out, bool& failed, bool picture, double* colourMs) {
     failed = false;
     uint8_t* planes[3] = {nullptr, nullptr, nullptr};
     SBufferInfo info{};
@@ -150,9 +150,12 @@ bool CpuH264Decoder::decode(const uint8_t* data, size_t size, Image& out, bool& 
         failed = true;
         return false;
     }
+    if (!picture) return true;
+    const uint64_t before = steadyUs();
     if (out.width != m.iWidth || out.height != m.iHeight || out.plane[0].empty()) out = makeBgra(m.iWidth, m.iHeight);
     i420ToBgra(planes[0], m.iStride[0], planes[1], planes[2], m.iStride[1], m.iWidth, m.iHeight, out.plane[0].data(),
                out.stride[0]);
+    if (colourMs) *colourMs = (steadyUs() - before) / 1000.0;
     return true;
 }
 

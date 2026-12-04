@@ -128,7 +128,7 @@ ID3D11Texture2D* Canvas::prepare() {
         dc_->SetTarget(nullptr);
         target_.Reset();
         back_.Reset();
-        if (FAILED(swap_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) swap_.Reset();
+        if (FAILED(swap_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swapFlags_))) swap_.Reset();
     }
     if (!swap_) {
         ComPtr<IDXGIDevice> dxgi;
@@ -147,6 +147,8 @@ ID3D11Texture2D* Canvas::prepare() {
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         desc.Scaling = DXGI_SCALING_NONE;
         desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        swapFlags_ = !transparent_ && canPresentAtOnce() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        desc.Flags = swapFlags_;
         if (transparent_) {
             desc.Scaling = DXGI_SCALING_STRETCH;
             desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -190,14 +192,26 @@ void Canvas::begin() {
     dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 }
 
-bool Canvas::end(bool vsync) {
+bool Canvas::canPresentAtOnce() {
+    static const bool can = [] {
+        ComPtr<IDXGIFactory5> factory;
+        BOOL allowed = FALSE;
+        return SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+               SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowed, sizeof allowed)) &&
+               allowed;
+    }();
+    return can;
+}
+
+bool Canvas::end(bool vsync, bool atOnce) {
     HRESULT hr = dc_->EndDraw();
     dc_->SetTarget(nullptr);
     target_.Reset();
     back_.Reset();
     if (SUCCEEDED(hr)) {
         DXGI_PRESENT_PARAMETERS params{};
-        hr = swap_->Present1(vsync ? 1 : 0, 0, &params);
+        const UINT how = !vsync && atOnce && (swapFlags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+        hr = swap_->Present1(vsync ? 1 : 0, how, &params);
     }
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         FD_WARN("graphics device lost: {}", hrText(hr));

@@ -1,6 +1,7 @@
 #include "wayland/wayland_display.h"
 #include "x11/x11_display.h"
 
+#include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -8,6 +9,7 @@
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
+#include <X11/keysym.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
@@ -323,11 +325,115 @@ void Display::key(int evdev, bool down) {
     flush();
 }
 
+namespace {
+
+// What a key writes by itself in a layout (the group of XKB)
+KeySym symbolAlone(XkbDescPtr keyboard, int code, int group) {
+    const int groups = XkbKeyNumGroups(keyboard, code);
+    if (!groups) return NoSymbol;
+    return XkbKeySymEntry(keyboard, code, 0, group < groups ? group : 0);
+}
+
+}  // namespace
+
+int Display::keyWriting(unsigned long symbol) {
+    std::lock_guard lock(mutex_);
+    ::Display* x = dpy(display_);
+    XkbStateRec state{};
+    if (XkbGetState(x, XkbUseCoreKbd, &state) != Success) return 0;
+    // asked anew every time: the layouts may have changed
+    XkbDescPtr keyboard = XkbGetMap(x, XkbAllClientInfoMask, XkbUseCoreKbd);
+    if (!keyboard) return 0;
+    int found = 0;
+    for (int turn = -1; turn < XkbNumKbdGroups && !found; ++turn) {
+        const int group = turn < 0 ? state.group : turn;
+        for (int code = keyboard->min_key_code; code <= keyboard->max_key_code && !found; ++code)
+            if (std::none_of(lent_.begin(), lent_.end(), [code](const Lent& l) { return l.keycode == code; }) &&
+                symbolAlone(keyboard, code, group) == symbol)
+                found = code - 8;
+    }
+    XkbFreeClientMap(keyboard, 0, True);
+    return found;
+}
+
 void Display::typeCharacter(char32_t character) {
     if (character < 32 || character == 127 || character > 0x10FFFF) return;
     std::lock_guard lock(mutex_);
     ::Display* x = dpy(display_);
-    const KeySym sym = character < 0x100 ? static_cast<KeySym>(character) : static_cast<KeySym>(0x01000000u + character);
+    const KeySym sym = character == 0x20AC ? XK_EuroSign
+                       : character < 0x100 ? static_cast<KeySym>(character)
+                                           : static_cast<KeySym>(0x01000000u + character);
+    // the character is given as it is: Caps Lock here would turn it into another
+    XkbStateRec state{};
+    const bool caps = XkbGetState(x, XkbUseCoreKbd, &state) == Success && (state.locked_mods & LockMask);
+    if (caps) XkbLockModifiers(x, XkbUseCoreKbd, LockMask, 0);
+    if (!typeOnOwnKey(sym)) typeOnLentKey(sym);
+    if (caps) XkbLockModifiers(x, XkbUseCoreKbd, LockMask, LockMask);
+    XFlush(x);
+}
+
+// With mutex_ held. A character that a key of the layout in use writes is typed on that key, with the
+// modifiers it takes: no key has to be lent, and no program has to learn a new keyboard map.
+bool Display::typeOnOwnKey(unsigned long symbol) {
+    ::Display* x = dpy(display_);
+    XkbStateRec state{};
+    if (XkbGetState(x, XkbUseCoreKbd, &state) != Success) return false;
+    XkbDescPtr keyboard = XkbGetMap(x, XkbAllClientInfoMask, XkbUseCoreKbd);
+    if (!keyboard) return false;
+    int shiftKey = 0, thirdKey = 0;  // Shift, and the key of the third level (AltGr)
+    for (int code = keyboard->min_key_code; code <= keyboard->max_key_code; ++code) {
+        const KeySym s = symbolAlone(keyboard, code, state.group);
+        if (s == XK_Shift_L && !shiftKey) shiftKey = code;
+        if (s == XK_ISO_Level3_Shift && !thirdKey && keyboard->map->modmap && keyboard->map->modmap[code]) thirdKey = code;
+    }
+    const unsigned third = thirdKey ? keyboard->map->modmap[thirdKey] : 0;
+    int found = 0;
+    unsigned needed = 0;
+    for (const unsigned mods : {0u, unsigned(ShiftMask), third, unsigned(ShiftMask) | third}) {
+        if (!third && mods > ShiftMask) break;
+        for (int code = keyboard->min_key_code; code <= keyboard->max_key_code && !found; ++code) {
+            if (keys_.contains(code - 8) || std::any_of(lent_.begin(), lent_.end(), [code](const Lent& l) { return l.keycode == code; }))
+                continue;
+            unsigned used = 0;
+            KeySym out = NoSymbol;
+            if (XkbTranslateKeyCode(keyboard, static_cast<KeyCode>(code), XkbBuildCoreState(mods, state.group), &used, &out) &&
+                out == symbol) {
+                found = code;
+                needed = mods;
+            }
+        }
+        if (found) break;
+    }
+    // the modifiers held for the remote side, brought to those this character takes for the time of the key
+    std::vector<std::pair<int, bool>> turned;  // keycode, and whether it was pressed for this
+    auto bring = [&](unsigned mask, int pressWith) {
+        std::vector<int> ours;
+        for (const int evdev : keys_) {
+            const int code = evdev + 8;
+            if (code <= keyboard->max_key_code && keyboard->map->modmap && (keyboard->map->modmap[code] & mask)) ours.push_back(code);
+        }
+        if (needed & mask) {
+            if (!(state.mods & mask) && pressWith) turned.emplace_back(pressWith, true);
+        } else if (state.mods & mask) {
+            if (ours.empty()) return false;  // held by the person here: not for this program to let go
+            for (const int code : ours) turned.emplace_back(code, false);
+        }
+        return true;
+    };
+    const bool can = found && bring(ShiftMask, shiftKey) && (!third || bring(third, thirdKey));
+    XkbFreeClientMap(keyboard, 0, True);
+    if (!can) return false;
+    for (const auto& [code, press] : turned) XTestFakeKeyEvent(x, static_cast<unsigned>(code), press ? True : False, 0);
+    XTestFakeKeyEvent(x, static_cast<unsigned>(found), True, 0);
+    XTestFakeKeyEvent(x, static_cast<unsigned>(found), False, 0);
+    for (auto it = turned.rbegin(); it != turned.rend(); ++it)
+        XTestFakeKeyEvent(x, static_cast<unsigned>(it->first), it->second ? False : True, 0);
+    return true;
+}
+
+// With mutex_ held.
+bool Display::typeOnLentKey(unsigned long sym) {
+    ::Display* x = dpy(display_);
     int keycode = 0;
     for (Lent& l : lent_)
         if (l.symbol == sym) {
@@ -346,7 +452,7 @@ void Display::typeCharacter(char32_t character) {
             KeySym* map = XGetKeyboardMapping(x, static_cast<KeyCode>(minKeycode_), maxKeycode_ - minKeycode_ + 1, &perKey);
             if (!map || perKey < 1) {
                 if (map) XFree(map);
-                return;
+                return false;
             }
             for (int code = maxKeycode_; code >= minKeycode_ && !keycode; --code) {
                 bool empty = true;
@@ -358,15 +464,16 @@ void Display::typeCharacter(char32_t character) {
             }
             XFree(map);
         }
-        if (!keycode) return;  // no key to lend
-        KeySym lent[1] = {sym};
-        XChangeKeyboardMapping(x, keycode, 1, lent, 1);
+        if (!keycode) return false;  // no key to lend
+        // the same with Shift: a letter alone would be given a lower and an upper case by the server
+        KeySym lent[2] = {sym, sym};
+        XChangeKeyboardMapping(x, keycode, 2, lent, 1);
         XSync(x, False);  // every program has been told before the key arrives
         lent_.push_back({keycode, sym, ++useCounter_});
     }
     XTestFakeKeyEvent(x, static_cast<unsigned>(keycode), True, 0);
     XTestFakeKeyEvent(x, static_cast<unsigned>(keycode), False, 0);
-    XFlush(x);
+    return true;
 }
 
 // With mutex_ held.

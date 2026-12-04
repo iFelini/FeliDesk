@@ -162,7 +162,7 @@ void Window::renderFrame() {
             background(canvas_);
         draw(ui_);
         ui_.endFrame();
-        lost = !canvas_.end(vsync_);
+        lost = !canvas_.end(vsync_, atOnce_);
     } catch (const std::exception& e) {
         FD_ERROR("rendering failed: {}", e.what());
         canvas_.reset();

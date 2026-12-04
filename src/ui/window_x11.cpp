@@ -3,17 +3,22 @@
 // drawn by the Cairo canvas (ui/gfx_cairo.cpp) and copied to the window.
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <vector>
 
 #include "core/log.h"
+#include "input/keyboard.h"
 #include "input/remote_guard.h"
 #include "ui/window.h"
 #include "ui/x11_present.h"
@@ -25,6 +30,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
+#include <X11/extensions/XShm.h>
 #include <X11/extensions/Xrender.h>
 #include <X11/extensions/shape.h>
 #include <X11/keysym.h>
@@ -48,6 +54,14 @@ struct Global {
     std::map<unsigned long, Window*> windows;
     std::vector<unsigned long> order;
     int wake[2] = {-1, -1};  // a byte written here (from any thread) ends the wait for events
+    // a picture in memory shared with the X server, through which frames reach the windows
+    XShmSegmentInfo segment{};
+    XImage* shared = nullptr;
+    bool noShared = false;  // this server does not offer it
+    // pictures with opacity, for the rounded windows on a desktop that shows what is transparent
+    Visual* alphaVisual = nullptr;
+    Colormap alphaMap = 0;
+    std::map<unsigned long, int> rounded;  // the windows made so, each with the radius of its corners (pixels)
 };
 
 Global& G() {
@@ -68,6 +82,12 @@ Window* gDrawing = nullptr;  // the window whose frame is being drawn
     }
     g.screen = DefaultScreen(g.dpy);
     g.root = DefaultRootWindow(g.dpy);
+    XVisualInfo found{};
+    if (XMatchVisualInfo(g.dpy, g.screen, 32, TrueColor, &found) && found.red_mask == 0xFF0000 && found.green_mask == 0xFF00 &&
+        found.blue_mask == 0xFF) {
+        g.alphaVisual = found.visual;
+        g.alphaMap = XCreateColormap(g.dpy, g.root, found.visual, AllocNone);
+    }
     XSetLocaleModifiers("");
     g.xim = XOpenIM(g.dpy, nullptr, nullptr, nullptr);
     auto atom = [&](const char* n) { return XInternAtom(g.dpy, n, False); };
@@ -168,25 +188,140 @@ struct Window::X {
     uint64_t lastClick = 0;
     int lastClickX = -100, lastClickY = -100;
     HCURSOR shape = -1;
+    bool alpha = false;        // the picture has its own opacity: the corners are left transparent
     uint64_t nextAnimation = 0;
     bool focusWanted = false;  // the keyboard is asked for once the window is on the screen
     XSizeHints sizes{};        // what the desktop is told about the size and the place
 };
 
-bool presentSurface(HWND window, const uint8_t* bgra, int width, int height, int stride) {
-    Global& g = G();
-    if (!g.dpy || !window) return false;
-    // the picture is opaque 0xAARRGGBB in memory as B, G, R, A: what a 24 bit screen takes as B, G, R, unused
-    XImage* image = XCreateImage(g.dpy, DefaultVisual(g.dpy, g.screen), static_cast<unsigned>(DefaultDepth(g.dpy, g.screen)), ZPixmap, 0,
-                                 const_cast<char*>(reinterpret_cast<const char*>(bgra)), static_cast<unsigned>(width),
-                                 static_cast<unsigned>(height), 32, stride);
+namespace {
+std::atomic<bool> gAttachRefused{false};
+int noteAttachRefusal(::Display*, XErrorEvent*) {
+    gAttachRefused = true;
+    return 0;
+}
+
+void dropShared(Global& g) {
+    if (!g.shared) return;
+    XShmDetach(g.dpy, &g.segment);
+    XSync(g.dpy, False);
+    g.shared->data = nullptr;
+    XDestroyImage(g.shared);
+    ::shmdt(g.segment.shmaddr);
+    g.shared = nullptr;
+}
+
+// The shared picture, at least `width` x `height`; null if the server is not on this computer or offers none.
+XImage* sharedPicture(Global& g, int width, int height) {
+    if (g.noShared) return nullptr;
+    if (g.shared && g.shared->width >= width && g.shared->height >= height) return g.shared;
+    if (!XShmQueryExtension(g.dpy)) {
+        g.noShared = true;
+        return nullptr;
+    }
+    // room to grow, so that a window being resized does not ask for a new one at every step
+    const int w = (std::max(width, g.shared ? g.shared->width : 0) + 63) & ~63;
+    const int h = (std::max(height, g.shared ? g.shared->height : 0) + 63) & ~63;
+    dropShared(g);
+    XImage* image = XShmCreateImage(g.dpy, DefaultVisual(g.dpy, g.screen), static_cast<unsigned>(DefaultDepth(g.dpy, g.screen)), ZPixmap,
+                                    nullptr, &g.segment, static_cast<unsigned>(w), static_cast<unsigned>(h));
+    if (!image || image->bits_per_pixel != 32) {
+        if (image) XDestroyImage(image);
+        g.noShared = true;
+        return nullptr;
+    }
+    g.segment.shmid = ::shmget(IPC_PRIVATE, static_cast<size_t>(image->bytes_per_line) * h, IPC_CREAT | 0600);
+    void* memory = g.segment.shmid >= 0 ? ::shmat(g.segment.shmid, nullptr, 0) : reinterpret_cast<void*>(-1);
+    bool ok = memory != reinterpret_cast<void*>(-1);
+    if (ok) {
+        g.segment.shmaddr = image->data = static_cast<char*>(memory);
+        g.segment.readOnly = False;
+        XSync(g.dpy, False);
+        gAttachRefused = false;
+        auto* previous = XSetErrorHandler(noteAttachRefusal);
+        ok = XShmAttach(g.dpy, &g.segment) != 0;
+        XSync(g.dpy, False);
+        XSetErrorHandler(previous);
+        ok = ok && !gAttachRefused;
+    }
+    if (g.segment.shmid >= 0) ::shmctl(g.segment.shmid, IPC_RMID, nullptr);  // goes away with its last user
+    if (!ok) {
+        if (memory != reinterpret_cast<void*>(-1)) ::shmdt(memory);
+        image->data = nullptr;
+        XDestroyImage(image);
+        g.noShared = true;
+        return nullptr;
+    }
+    g.shared = image;
+    return image;
+}
+}  // namespace
+
+namespace {
+
+// A frame of a window with its own opacity. What falls outside the radius of its corners is made nothing,
+// whatever was drawn there: the edge itself is that of what was drawn, which is already smooth.
+bool presentRounded(Global& g, unsigned long window, int radius, const uint8_t* bgra, int width, int height, int stride) {
+    static std::vector<uint8_t> frame;  // the interface thread only
+    frame.resize(static_cast<size_t>(width) * height * 4);
+    for (int row = 0; row < height; ++row)
+        std::memcpy(frame.data() + static_cast<size_t>(row) * width * 4, bgra + static_cast<size_t>(row) * stride,
+                    static_cast<size_t>(width) * 4);
+    const int r = std::max(0, std::min({radius, width / 2, height / 2}));
+    for (int y = 0; y < r; ++y)
+        for (int x = 0; x < r; ++x) {
+            const float dx = r - x - 0.5f, dy = r - y - 0.5f;
+            const float keep = std::clamp(r - std::sqrt(dx * dx + dy * dy) + 1.0f, 0.0f, 1.0f);
+            if (keep >= 1.0f) continue;
+            for (const int py : {y, height - 1 - y})
+                for (const int px : {x, width - 1 - x}) {
+                    uint8_t* p = &frame[(static_cast<size_t>(py) * width + px) * 4];
+                    // the colours are already multiplied by the opacity: all four together
+                    for (int c = 0; c < 4; ++c) p[c] = static_cast<uint8_t>(p[c] * keep + 0.5f);
+                }
+        }
+    XImage* image = XCreateImage(g.dpy, g.alphaVisual, 32, ZPixmap, 0, reinterpret_cast<char*>(frame.data()),
+                                 static_cast<unsigned>(width), static_cast<unsigned>(height), 32, width * 4);
     if (!image) return false;
-    GC gc = XCreateGC(g.dpy, window, 0, nullptr);
+    const GC gc = XCreateGC(g.dpy, window, 0, nullptr);
     XPutImage(g.dpy, window, gc, image, 0, 0, 0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height));
-    XFreeGC(g.dpy, gc);
     image->data = nullptr;
     XDestroyImage(image);
-    XFlush(g.dpy);
+    XFreeGC(g.dpy, gc);
+    XSync(g.dpy, False);
+    return true;
+}
+
+}  // namespace
+
+bool presentSurface(HWND window, const uint8_t* bgra, int width, int height, int stride) {
+    Global& g = G();
+    if (!g.dpy || !window || width <= 0 || height <= 0) return false;
+    if (const auto it = g.rounded.find(window); it != g.rounded.end())
+        return presentRounded(g, window, it->second, bgra, width, height, stride);
+    // the picture is opaque 0xAARRGGBB in memory as B, G, R, A: what a 24 bit screen takes as B, G, R, unused
+    GC gc = XCreateGC(g.dpy, window, 0, nullptr);
+    if (XImage* shared = sharedPicture(g, width, height)) {
+        for (int row = 0; row < height; ++row)
+            std::memcpy(shared->data + static_cast<size_t>(row) * shared->bytes_per_line, bgra + static_cast<size_t>(row) * stride,
+                        static_cast<size_t>(width) * 4);
+        XShmPutImage(g.dpy, window, gc, shared, 0, 0, 0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height), False);
+    } else {
+        XImage* image = XCreateImage(g.dpy, DefaultVisual(g.dpy, g.screen), static_cast<unsigned>(DefaultDepth(g.dpy, g.screen)), ZPixmap,
+                                     0, const_cast<char*>(reinterpret_cast<const char*>(bgra)), static_cast<unsigned>(width),
+                                     static_cast<unsigned>(height), 32, stride);
+        if (!image) {
+            XFreeGC(g.dpy, gc);
+            return false;
+        }
+        XPutImage(g.dpy, window, gc, image, 0, 0, 0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height));
+        image->data = nullptr;
+        XDestroyImage(image);
+    }
+    XFreeGC(g.dpy, gc);
+    // until the server has taken the picture: a program that draws faster than the server only piles
+    // pictures up in front of it, and what is seen falls behind what happens
+    XSync(g.dpy, False);
     return true;
 }
 
@@ -251,9 +386,19 @@ void Window::noteOrigin(bool pointer, bool key) {
 }
 
 namespace {
-// Cuts the window to a rectangle with rounded corners (the shape extension of X): what is outside is not
-// part of the window, so what is beneath shows and takes the mouse.
-void roundOutline(::Display* d, unsigned long window, int w, int h, int radius) {
+// Whether the screen is composed, so that what is transparent in a window is seen through: XWayland always
+// (the Wayland desktop composes), else a program that says it does
+bool composed(::Display* d) {
+    if (x11::underWayland()) return true;
+    char name[32];
+    std::snprintf(name, sizeof name, "_NET_WM_CM_S%d", DefaultScreen(d));
+    return XGetSelectionOwner(d, XInternAtom(d, name, False)) != None;
+}
+
+// Cuts the window to a rectangle with rounded corners (the shape extension of X). As ShapeBounding what is
+// outside is not part of the window, so what is beneath shows and takes the mouse; as ShapeInput only the
+// mouse goes through there, for a window whose corners are transparent by themselves.
+void roundOutline(::Display* d, unsigned long window, int w, int h, int radius, int kind) {
     int event = 0, error = 0;
     if (w <= 0 || h <= 0 || !XShapeQueryExtension(d, &event, &error)) return;
     const int r = std::max(0, std::min({radius, w / 2, h / 2}));
@@ -268,7 +413,7 @@ void roundOutline(::Display* d, unsigned long window, int w, int h, int radius) 
     if (r > 0)
         for (const int x : {0, w - 2 * r - 1})
             for (const int y : {0, h - 2 * r - 1}) XFillArc(d, mask, gc, x, y, d2, d2, 0, 360 * 64);
-    XShapeCombineMask(d, window, ShapeBounding, 0, 0, mask, ShapeSet);
+    XShapeCombineMask(d, window, kind, 0, 0, mask, ShapeSet);
     XFreeGC(d, gc);
     XFreePixmap(d, mask);
 }
@@ -289,9 +434,21 @@ bool Window::create(const WindowOptions& options) {
     a.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                    PointerMotionMask | LeaveWindowMask | FocusChangeMask | VisibilityChangeMask;
     a.bit_gravity = NorthWestGravity;
+    unsigned long set = CWBackPixel | CWEventMask | CWBitGravity;
+    // Rounded corners: with opacity of its own where the screen is composed, which gives smooth corners and
+    // also holds where the shape of a window is not looked at (niri, with xwayland-satellite: the corners cut
+    // out that way stayed there, as triangles of another colour). Else the window is cut to its shape.
+    x_->alpha = options.corner > 0 && g.alphaVisual && composed(d);
+    if (x_->alpha) {
+        a.background_pixel = 0;  // nothing, until the first frame
+        a.border_pixel = 0;
+        a.colormap = g.alphaMap;
+        set |= CWBorderPixel | CWColormap;
+    }
     hwnd_ = XCreateWindow(d, options.owner ? options.owner : g.root, (sw - w) / 2, (sh - h) / 2, static_cast<unsigned>(w), static_cast<unsigned>(h), 0,
-                          CopyFromParent, InputOutput, CopyFromParent, CWBackPixel | CWEventMask | CWBitGravity, &a);
+                          x_->alpha ? 32 : CopyFromParent, InputOutput, x_->alpha ? g.alphaVisual : CopyFromParent, set, &a);
     if (!hwnd_) return false;
+    if (x_->alpha) g.rounded[hwnd_] = static_cast<int>(options.corner * s);
     if (options.clickThrough) {
         // a mark over the desktop: not managed by the desktop, nothing of it takes the mouse, and nothing of
         // it shows until it is cut to a shape
@@ -310,15 +467,17 @@ bool Window::create(const WindowOptions& options) {
     XClassHint hint{const_cast<char*>("felidesk"), const_cast<char*>("FeliDesk")};
     XSetClassHint(d, hwnd_, &hint);
     XSetWMProtocols(d, hwnd_, &g.wmDelete, 1);
-    // smallest size
+    // smallest size; a window the person cannot resize has one size, said as smallest and largest alike.
+    // Desktops that arrange windows by themselves (niri, Sway, i3, Hyprland) float such a window: with two
+    // different sizes they took it for an ordinary one and stretched it over a column or the screen.
     XSizeHints sizes{};
     sizes.flags = PMinSize;
     sizes.min_width = std::min(static_cast<int>(options.minWidth * s), sw);
     sizes.min_height = std::min(static_cast<int>(options.minHeight * s), sh);
     if (!options.resizable) {
         sizes.flags |= PMaxSize;
-        sizes.max_width = w;
-        sizes.max_height = h;
+        sizes.min_width = sizes.max_width = w;
+        sizes.min_height = sizes.max_height = h;
     }
     x_->sizes = sizes;
     XSetWMNormalHints(d, hwnd_, &x_->sizes);
@@ -350,7 +509,7 @@ bool Window::create(const WindowOptions& options) {
         XChangeProperty(d, hwnd_, XInternAtom(d, "XdndAware", False), XA_ATOM, 32, PropModeReplace,
                         reinterpret_cast<const unsigned char*>(&version), 1);
     }
-    if (options.corner > 0) roundOutline(d, hwnd_, w, h, static_cast<int>(options.corner * s));
+    if (options.corner > 0) roundOutline(d, hwnd_, w, h, static_cast<int>(options.corner * s), x_->alpha ? ShapeInput : ShapeBounding);
     canvas_.attach(hwnd_, options.transparent);
     canvas_.resize(w, h);
     ui_.window = hwnd_;
@@ -478,6 +637,7 @@ void Window::destroy() {
     canvas_.reset();
     if (x_ && x_->ic) XDestroyIC(x_->ic);
     g.windows.erase(id);
+    g.rounded.erase(id);
     g.order.erase(std::remove(g.order.begin(), g.order.end(), id), g.order.end());
     XDestroyWindow(g.dpy, id);
     XFlush(g.dpy);
@@ -511,13 +671,14 @@ void Window::renderFrame() {
         canvas_.resize(x_->w, x_->h);
         canvas_.begin();
         ui_.beginFrame();
-        if (options_.transparent)
-            canvas_.clear(Color(theme::kPanel));
-        else
+        if (x_->alpha) canvas_.clear(Color(0u, 0.0f));
+        if (!options_.transparent)
             background(canvas_);
+        else if (!x_->alpha)
+            canvas_.clear(Color(theme::kPanel));
         draw(ui_);
         ui_.endFrame();
-        canvas_.end(vsync_);
+        if (canvas_.end(vsync_)) presented();
     } catch (const std::exception& e) {
         FD_ERROR("rendering failed: {}", e.what());
         canvas_.reset();
@@ -779,7 +940,8 @@ void Window::onEvent(void* raw) {
                 x_->w = e.xconfigure.width;
                 x_->h = e.xconfigure.height;
                 canvas_.resize(x_->w, x_->h);
-                if (options_.corner > 0) roundOutline(G().dpy, hwnd_, x_->w, x_->h, static_cast<int>(options_.corner * s));
+                if (options_.corner > 0)
+                    roundOutline(G().dpy, hwnd_, x_->w, x_->h, static_cast<int>(options_.corner * s), x_->alpha ? ShapeInput : ShapeBounding);
             }
             wanted_ = true;
             break;
@@ -797,6 +959,8 @@ void Window::onEvent(void* raw) {
             break;
         case MotionNotify:
             position(e.xmotion.x, e.xmotion.y);
+            // the release of a press can be taken by the desktop: what moves with no button held holds none
+            if (!(e.xmotion.state & Button1Mask)) ui_.in.down = false;
             wanted_ = true;
             break;
         case LeaveNotify:
@@ -882,7 +1046,32 @@ void Window::onEvent(void* raw) {
 
 struct WindowEvents {
     static void dispatch(Window* w, void* e) { w->onEvent(e); }
+    static int everyRound(Window* w) { return w->everyRound(); }
+    static bool wantsRawKeys(Window* w) { return w->wantsRawKeys(); }
 };
+
+std::string Window::textOf(void* raw) {
+    if (!x_) return {};
+    return input::writtenText(x_->ic, &static_cast<XEvent*>(raw)->xkey);
+}
+
+void* Window::xDisplay() const { return G().dpy; }
+
+bool Window::heldNow(unsigned& buttons, float& x, float& y, char (&keys)[32]) const {
+    ::Display* d = G().dpy;
+    if (!d || !hwnd_) return false;
+    ::Window root = 0, child = 0;
+    int rx = 0, ry = 0, wx = 0, wy = 0;
+    unsigned mask = 0;
+    if (!XQueryPointer(d, hwnd_, &root, &child, &rx, &ry, &wx, &wy, &mask)) return false;
+    XQueryKeymap(d, keys);
+    // whatever happened before these answers is waiting by now: it is handled first
+    if (XEventsQueued(d, QueuedAlready) > 0) return false;
+    buttons = mask;
+    x = wx / dpiScale();
+    y = wy / dpiScale();
+    return true;
+}
 
 namespace {
 std::atomic<bool> gRefused{false};
@@ -937,9 +1126,7 @@ bool processWindowEvents(int timeoutMs) {
     for (auto& [_, w] : g.windows)
         if (w->animating()) wait = std::min(wait, 33);
     for (auto& [_, w] : g.windows)
-        if (w->visible()) {
-            // a window that needs painting does not wait
-        }
+        if (const int due = WindowEvents::everyRound(w); due >= 0) wait = std::min(wait, due);
     if (!XPending(g.dpy)) {
         pollfd p[2] = {{ConnectionNumber(g.dpy), POLLIN, 0}, {g.wake[0], POLLIN, 0}};
         ::poll(p, 2, std::max(0, wait));
@@ -960,7 +1147,10 @@ bool processWindowEvents(int timeoutMs) {
             if (auto pressed = g.stopPressed) pressed();
             continue;
         }
-        if (XFilterEvent(&e, None)) continue;
+        bool raw = false;
+        if (e.type == KeyPress || e.type == KeyRelease)
+            if (const auto it = g.windows.find(e.xany.window); it != g.windows.end()) raw = WindowEvents::wantsRawKeys(it->second);
+        if (!raw && XFilterEvent(&e, None)) continue;
         auto it = g.windows.find(e.xany.window);
         if (it != g.windows.end()) WindowEvents::dispatch(it->second, &e);
     }

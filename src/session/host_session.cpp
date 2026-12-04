@@ -163,6 +163,9 @@ void HostSession::tick() {
         if (s->state_ == HostState::Authenticating && idle > 20000) return s->end("timeout", false);
         if (s->state_ == HostState::AwaitingApproval && idle > kApprovalSeconds * 1000) return s->fail("timeout");
         if (s->state_ == HostState::Active) s->reportLayout(), s->reportApps();
+#ifndef _WIN32
+        if (s->state_ == HostState::Active) s->reportTimings();
+#endif
         if (s->state_ == HostState::AwaitingApproval || s->state_ == HostState::Active) {
             if (s->video_) s->video_->reportSlowPing(s->pingExtraMs());
             s->heartbeat();
@@ -513,6 +516,24 @@ void HostSession::reportOwner() {
     send(message);
 }
 
+#ifndef _WIN32
+// What this computer spends on a picture, for the viewer to see where the delay comes from; and in
+// the log, for whoever is asked to send it.
+void HostSession::reportTimings() {
+    video::PipelineStats v;
+    {
+        std::lock_guard lock(mutex_);
+        if (!video_) return;
+        v = video_->stats();
+    }
+    if (v.captureMs < 0) return;
+    send({{"t", "timings"}, {"capture", v.captureMs}, {"colour", v.colourMs}, {"encode", v.encodeMs}});
+    if (++timingsSeen_ % 5 == 0)
+        FD_INFO("sending {}x{}: capture {:.1f} ms, colours {:.1f} ms, encoding {:.1f} ms, {:.0f} pictures per second, target {} kbit/s",
+                v.width, v.height, v.captureMs, v.colourMs, v.encodeMs, v.sentFps, v.targetKbps);
+}
+#endif
+
 // Tells the viewer when the keyboard layout in use here changes.
 void HostSession::reportLayout() {
     const uint32_t now = input::foregroundLayout();
@@ -672,9 +693,29 @@ void HostSession::onInput(const uint8_t* data, size_t size, bool motion) {
     InputEvent e;
     memcpy(&e, data, sizeof e);
     if (++inputCount_ > 2000 && e.type == static_cast<uint8_t>(InputType::MouseMove)) return;
+#ifndef _WIN32
+    if (!motion && (e.type == static_cast<uint8_t>(InputType::MouseButton) ||
+                    e.type == static_cast<uint8_t>(InputType::ReleaseAll))) {
+        buttonEventAt_ = now;
+        freeMoves_ = 0;
+    }
+#endif
     if (motion) {
         // only pointer movements, newest wins, and never in the middle of a drag
-        if (e.type != static_cast<uint8_t>(InputType::MouseMove) || injector_.buttonsHeld()) return;
+        if (e.type != static_cast<uint8_t>(InputType::MouseMove)) return;
+#ifdef _WIN32
+        if (injector_.buttonsHeld()) return;
+#else
+        if (injector_.buttonsHeld()) {
+            // The viewer sends movements this way only while it holds no button. One that arrives out of its
+            // turn is nothing; if they keep coming long after the latest button, its release has not made it.
+            if (!freeMoves_++) freeSince_ = now;
+            if (freeMoves_ < 5 || now - freeSince_ < 500 || now - buttonEventAt_ < 1000) return;
+            FD_WARN("input: a button was still held here while the viewer holds none; let go");
+            injector_.releaseButtons();
+        }
+        freeMoves_ = 0;
+#endif
         const uint16_t sequence = static_cast<uint16_t>(e.data);
         if (motionSeen_ && static_cast<int16_t>(sequence - motionSequence_) <= 0) return;
         motionSeen_ = true;

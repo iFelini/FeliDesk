@@ -135,6 +135,7 @@ void Config::load() {
     read(s, "playAudio", c.playAudio);
     read(s, "syncClipboard", c.syncClipboard);
     read(s, "physicalKeys", c.physicalKeys);
+    read(s, "pictureAtOnce", c.pictureAtOnce);
     read(s, "downloadDir", c.downloadDir);
     read(s, "sharedFolder", c.sharedFolder);
     read(s, "startWithWindows", c.startWithWindows);
@@ -224,6 +225,7 @@ void Config::save() {
                             {"playAudio", c.playAudio},
                             {"syncClipboard", c.syncClipboard},
                             {"physicalKeys", c.physicalKeys},
+                            {"pictureAtOnce", c.pictureAtOnce},
                             {"downloadDir", c.downloadDir},
                             {"sharedFolder", c.sharedFolder},
                             {"startWithWindows", c.startWithWindows},

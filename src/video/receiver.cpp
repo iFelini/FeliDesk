@@ -28,7 +28,17 @@ void VideoReceiver::reset() {
         delivered_ = false;
         restart_ = true;
         lastKeyRequest_ = 0;
+        startedMs_ = steadyMs();
+        keyPartMs_ = 0;
+        otherFrames_ = false;
+        keyAsks_ = 0;
     }
+#ifndef _WIN32
+    {
+        std::lock_guard lock(ackMutex_);
+        ackedAny_ = false;  // a new connection numbers its frames anew
+    }
+#endif
     cv_.notify_all();
 }
 
@@ -48,7 +58,7 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         return;
     const size_t offset = static_cast<size_t>(h.chunk) * kVideoChunkPayload;
     if (payload != std::min(kVideoChunkPayload, h.frameBytes - offset)) return;
-    bool whole = false;
+    bool whole = false, confirm = true;
     {
         std::lock_guard lock(mutex_);
         bytes_ += size;
@@ -74,12 +84,64 @@ void VideoReceiver::push(const uint8_t* data, size_t size) {
         f.have[h.chunk] = true;
         if (++f.received == h.chunks) {
             f.completedMs = steadyMs();
+            f.completedUs = steadyUs();
             whole = true;
+            if (needKey_ && !(h.flags & kVideoKeyFrame)) otherFrames_ = true;
+#ifndef _WIN32
+            // The sender paces itself on these confirmations. While decoding keeps up a frame is
+            // confirmed as it arrives; once frames pile up it is confirmed only when it has been
+            // decoded, so that the sender waits instead of making the pile (and the delay) grow.
+            confirm = readyAhead() <= 1;
+#endif
         }
+        if (h.flags & kVideoKeyFrame) keyPartMs_ = whole ? 0 : steadyMs();
     }
     cv_.notify_all();
-    if (whole && arrived_) arrived_(h.frameId, h.captureUs);
+#ifdef _WIN32
+    if (whole && confirm && arrived_) arrived_(h.frameId, h.captureUs);
+#else
+    if (whole && confirm) acknowledge(h.frameId, h.captureUs);
+#endif
 }
+
+bool VideoReceiver::keyWanted(uint64_t now) {
+    if (!needKey_) {
+        keyAsks_ = 0;
+        return false;
+    }
+    if (keyPartMs_ && now - keyPartMs_ < kKeyArrivingMs) return false;  // one is on its way
+    // At the start the sender makes one by itself: it gets time to arrive, unless frames that are
+    // no key frames show that it is not coming.
+    if (!otherFrames_ && !keyPartMs_ && now - startedMs_ < kKeyGraceMs) return false;
+    // each time in vain, the next wait is longer: a line that slow needs no more to carry
+    if (now - lastKeyRequest_ <= kKeyRequestIntervalMs << std::min(keyAsks_, 2)) return false;
+    lastKeyRequest_ = now;
+    ++keyAsks_;
+    return true;
+}
+
+#ifndef _WIN32
+int VideoReceiver::readyAhead() const {
+    if (needKey_) return 0;  // nothing waits for the decoder: it waits for the network
+    int count = 0;
+    for (uint32_t id = expected_;; ++id) {
+        const auto it = frames_.find(id);
+        if (it == frames_.end() || !it->second.complete()) return count;
+        ++count;
+    }
+}
+
+void VideoReceiver::acknowledge(uint32_t frame, uint64_t captureUs) {
+    if (!arrived_) return;
+    {
+        std::lock_guard lock(ackMutex_);
+        if (ackedAny_ && static_cast<int32_t>(frame - acked_) <= 0) return;
+        acked_ = frame;
+        ackedAny_ = true;
+    }
+    arrived_(frame, captureUs);
+}
+#endif
 
 // Called with mutex_ held. Picks the next decodable frame, if any.
 bool VideoReceiver::takeNext(Frame& out) {

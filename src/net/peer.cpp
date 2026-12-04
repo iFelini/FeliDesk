@@ -110,7 +110,16 @@ void Peer::init(const PeerOptions& o, Callbacks callbacks) {
         const Chan kind = static_cast<Chan>(i);
         if (kind == Chan::Video) {
             init.reliability.unordered = true;
+#ifdef _WIN32
             init.reliability.maxPacketLifeTime = 400ms;
+#else
+            // A key frame of a few hundred KB takes seconds on a slow line, and what has not left by
+            // then is dropped, and the whole frame with it: asked for again, again too large, and
+            // for long no picture comes. A viewer gives up on a missing frame much sooner anyway.
+            // (Each side sets this for what it sends; it concerns a computer on Linux being viewed. On
+            // Windows, measured on narrow lines, a longer life brought nothing and cost older viewers.)
+            init.reliability.maxPacketLifeTime = 3000ms;
+#endif
         } else if (kind == Chan::Audio || kind == Chan::Motion) {
             init.reliability.unordered = true;
             init.reliability.maxRetransmits = 0u;

@@ -45,6 +45,7 @@ void SessionWindow::open() {
     o.minHeight = 480;
     create(o);
     physicalKeys_ = App::get().engine().config().settings().physicalKeys;
+    atOnce_ = App::get().engine().config().settings().pictureAtOnce;
     DragAcceptFiles(hwnd_, TRUE);
     attachOutput();
     HWND h = hwnd_;
@@ -55,6 +56,8 @@ void SessionWindow::attachOutput() {
     GfxCore& core = GfxCore::get();
     deviceGeneration_ = core.generation();
     converter_.reset();
+    hurry_.reset();
+    hurry_ = std::make_unique<video::GpuHurry>(core.device());
     HWND h = hwnd_;
     auto pending = framePending_;
     session_->receiver().setOutput(core.device(), [h, pending] {
@@ -69,6 +72,7 @@ void SessionWindow::detach() {
     session_->setCursorListener(nullptr);
     session_->receiver().clearOutput();
     converter_.reset();
+    hurry_.reset();
 }
 
 void SessionWindow::refresh() {

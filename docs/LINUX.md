@@ -167,7 +167,8 @@ compilatore: per eseguirlo serve un Linux (macchina, WSL, sessione cloud).
   `FELIDESK_BACKEND=wayland`). Le descrizioni dei protocolli sono in `protocols/` (licenza MIT).
 - `scripts/try-wayland.sh`, 6 controlli, su Sway senza monitor con un terminale `foot` che registra quello che
   riceve: colore dello schermo, clic a colonna 54 riga 14 (attese 53 e 13), tasti «a€a», cattura «Wayland».
-- Non provato su niri e Hyprland veri, con più uscite, uscite ruotate o scalate.
+- Allora non provato su niri e Hyprland veri, con più uscite, uscite ruotate o scalate (per niri e le
+  uscite ruotate vedi più sotto).
 - Sicurezza: su Wayland non si distinguono i dispositivi; durante il controllo remoto è «remoto» ciò che
   accade entro 600 ms da un'iniezione. `felidesk stop` interrompe la sessione.
 - **Chiusura all'avvio sui desktop veri** (segnalata da un utente su niri, riprodotta con `guicheck wm`): il
@@ -175,17 +176,107 @@ compilatore: per eseguirlo serve un Linux (macchina, WSL, sessione cloud).
   programma. Corretto; `try-gui.sh` gira anche con un gestore di finestre di prova (`FD_WM=1`).
 - La scorciatoia `Ctrl+Alt+F12` mostrata sull'isola non esisteva su Linux; ora c'è `Ctrl+Alt+Fine` (X11).
 
+## Latenza, mouse, isola, tastiera e angoli (4 dicembre 2026)
+
+### Dove nasce il ritardo, e come si legge
+Nel registro di chi guarda, ogni 5 secondi con l'immagine in movimento:
+`delay (ms): capture to arrived … waiting … decoding … colours … drawing … capture to screen … ;
+host capture … colours … encoding …`, e all'inizio `video: first picture N ms after the session started`.
+Le stesse voci sono nel riquadro delle statistiche (solo su Linux): rete (metà del ping), cattura, colori e
+codifica sull'altro computer, «da là a qui», attesa, colori, disegno, totale a schermo. Nel registro del
+computer controllato: `sending WxH: capture … colours … encoding …`. «Capture to arrived» comprende lavoro
+dell'host e rete; i due orologi si allineano con i ping, quindi su una rete asimmetrica il totale ha
+l'errore della metà della differenza tra andata e ritorno.
+
+Cause trovate e corrette:
+- il disegno usava il filtro di Cairo più lento tenendo bloccato il fotogramma, ogni fotogramma in coda era
+  convertito in colori e confermato appena arrivato: l'host continuava a spedire e la coda cresceva;
+- mentre il primo fotogramma chiave (centinaia di kB) era ancora in arrivo, chi guarda ne chiedeva altri;
+- le impostazioni rimandate dopo l'accettazione facevano ripartire il video con un secondo fotogramma chiave;
+- un pacchetto video scadeva dopo 400 ms: su una linea lenta il primo fotogramma chiave era abbandonato a
+  metà (su Linux ora 3 s);
+- il controllo di velocità scambiava il tempo di trasmissione di un fotogramma grande per un blocco.
+
+Le richieste di fotogrammi chiave, il secondo fotogramma chiave all'avvio e il controllo di velocità sono
+corretti anche nel codice per Windows (la scadenza dei pacchetti lì resta di 400 ms: sulle linee simulate
+allungarla non portava benefici). Lì si è aggiunta un'altra causa: i
+codificatori (NVIDIA e quello software di Microsoft) ricevevano troppo tardi la distanza tra i fotogrammi
+chiave e ne producevano uno ogni 60 immagini. Prove: `felidesk_tests --filter key-spacing` e
+`--net --filter first-picture`.
+
+Misure in WSL2 a 1920×1080 con lo schermo che scorre, stessi programmi prima e dopo: dalla cattura allo
+schermo 18–19 ms (prima 22–23 ms alla sola decodifica, senza il disegno), 60 fotogrammi mostrati al
+secondo (prima 52–53 decodificati), processore di chi guarda 46% (prima 69%), prima immagine 110 ms dopo
+l'inizio della sessione. Con linea simulata (`netsim`): a 3 Mbit/s e 30 ms la prima immagine arriva dopo
+circa 1,4 s e il ritardo scende a circa 40 ms in 2 s (prima 1,1–2,3 s per oltre 8 s); a 1,5 Mbit/s e 40 ms
+prima immagine dopo circa 2,5 s e poi 57 ms a schermo fermo (prima mai sotto 2 s); con 2% di perdite la
+prima immagine passa da circa 4,7 s a 1,2 s.
+
+Limiti rimasti: con una linea sotto i 2 Mbit/s e cambi di scena continui OpenH264 inserisce fotogrammi
+chiave non richiesti e il ritardo torna a centinaia di millisecondi; con perdite il trasporto (SCTP)
+rallenta; il codificatore usa un solo thread.
+
+### Mouse
+Cause dei comandi che «smettevano di funzionare», riprodotte con `scripts/try-mouse.sh` (7 controlli
+falliti con il programma di prima, 0 su 12 ora): un rilascio perso su un pulsante della barra faceva
+ingoiare il rilascio successivo, lasciando il pulsante premuto sull'altro computer (da lì in poi i
+movimenti erano un trascinamento); un rilascio perso sull'immagine o un Maiusc perso restavano premuti; due
+movimenti ravvicinati perdevano il secondo. In più: su Wayland un tasto ripetuto restava premuto, la
+connessione al compositore o al server X persa non veniva rifatta, e il computer controllato ora rilascia
+da sé un pulsante di cui non è arrivato il rilascio. Il movimento del mouse vero del proprietario non è più
+dedotto da movimenti iniettati.
+
+### Isola e finestre
+Le finestre non ridimensionabili dichiarano la stessa misura minima e massima: è il modo in cui niri (e gli
+altri compositori a piastrelle) riconoscono una finestra da lasciare flottante. Prima la minima era quella
+dell'isola ridotta e la massima quella estesa, e niri la affiancava alle altre.
+
+Angoli: l'isola era dipinta su uno sfondo pieno e ritagliata solo con l'estensione Shape, che
+xwayland-satellite ignora. Con un compositore le finestre arrotondate usano ora un visuale a 32 bit con
+trasparenza e bordo sfumato; senza compositore resta il ritaglio con Shape.
+
+### Tastiere diverse
+«Automatica» (partenza): se i due computer dichiarano lo stesso layout i tasti viaggiano per posizione;
+altrimenti viaggia quello che il tasto scrive sulla tastiera di chi guarda, e l'host lo scrive con il tasto
+che nel suo layout produce quel carattere (con Maiusc o AltGr se serve), prestando un tasto libero solo
+per i caratteri che non ha. Le scorciatoie (Ctrl, Alt, Super) viaggiano per significato: Ctrl+Z resta
+Ctrl+Z tra AZERTY e QWERTY. «Tasti fisici» manda sempre le posizioni. La scelta è nel pulsante tastiera
+della barra. Un host Wayland con più layout attivi non può dire quale è in uso: in quel caso si mandano i
+caratteri. `felidesk view` da terminale segue le stesse regole di «Automatica».
+
+### Prove aggiunte
+`try-mouse.sh`, `try-keyboard.sh` (due schermi virtuali con layout francese e americano nelle combinazioni
+possibili), `try-gui.sh` anche con `FD_COMPOSITED=1` (angoli trasparenti, isola ridotta ed estesa,
+finestre flottanti secondo la regola di niri), una prova con tastiera francese in `try-wayland.sh`.
+
+### Niri vero (niri 26.04 e xwayland-satellite 0.8.3, Arch in WSL2)
+niri in finestra dentro un Sway senza monitor. Provato: richiesta di collegamento flottante 500×620,
+accettazione, isola flottante 680×64, ridotta 164×40 e con la chat 680×540, Disconnetti, tre
+collegamenti di seguito; immagine dritta; clic nel punto giusto, anche 25 di fila; visualizzatore (finestra
+e da terminale) su niri con tastiera francese verso un computer americano: lettere, virgola, Ctrl+A,
+€, @ ed é arrivano giusti. Difetti trovati così e corretti:
+- un'uscita ruotata o specchiata si vedeva coricata (la cattura dà il pannello com'è montato): ora è
+  rimessa dritta e il mouse riceve le coordinate del pannello (`try-wayland.sh` prova le otto
+  rotazioni su Sway);
+- il segno di euro era scritto sul tasto «euro» della mappa, oltre il codice 255, che i programmi
+  di XWayland non ricevono;
+- `felidesk view` mandava solo le posizioni dei tasti;
+- chi guardava vedeva un puntatore «del proprietario» in un punto senza senso.
+
+niri centra le finestre flottanti e disegna il suo anello di selezione come rettangolo pieno dietro
+agli angoli trasparenti; un'applicazione X11 non può cambiare né l'uno né l'altro. La regola per
+`config.kdl` (isola in alto, angoli puliti), provata, è in `LEGGIMI-LINUX.txt`.
+
 ## Non provato
 - Il relè (STUN/TURN) su Linux e il collegamento tra due PC attraverso il server da Internet.
 - Le prove complete di Windows (`felidesk_tests`) non sono portate: su Linux girano le prove di
   `scripts/test-linux.sh` (selftest, videocheck, x11check, pipelinecheck, sessioncheck, clipboardcheck,
-  audiocheck, try-linux, try-gui).
-- Wayland; un monitor vero (le prove sono su Xvfb); GNOME e KDE in particolare (le finestre senza
+  audiocheck, traycheck, try-linux, try-gui, try-mouse, try-keyboard, try-wayland).
+- Un monitor vero (le prove sono su Xvfb e su compositori senza monitor); GNOME e KDE in particolare (le finestre senza
   gestore di finestre si comportano come con un gestore minimo: titolo, bottoni e ridimensionamento sono
   disegnati dal programma).
 - Il comando di un host Windows da un visualizzatore Linux.
-- L'isola è opaca, con il contorno arrotondato ritagliato con l'estensione Shape.
-- La tastiera «automatica» per layout diversi: non scritta.
+- Hyprland; niri su un PC vero, con scheda video, più monitor o scala diversa da 1.
 - Su Linux le porte di connessione cominciano da 32768, non da 49152: la regola del relè sulle porte del
   computer stesso va rivista.
 
@@ -195,5 +286,5 @@ compilatore: per eseguirlo serve un Linux (macchina, WSL, sessione cloud).
 - Codifica H.264 con la scheda video (VA-API) al posto di OpenH264 in software.
 - Pacchetti (.deb, AppImage) e aggiornamento automatico; il binario attuale richiede glibc 2.43.
 - Segreti nel portachiavi (libsecret) al posto del file `seal.key`.
-- Tastiera «automatica», vassoio XEmbed per i desktop senza StatusNotifierItem.
+- Vassoio XEmbed per i desktop senza StatusNotifierItem.
 - Provare su GNOME, KDE e con più monitor veri.

@@ -31,8 +31,9 @@ class OwnerMouse {
 public:
     static constexpr uint64_t kHoldMs = 2000;
     static constexpr int kMinTravel = 3;  // pixels: a sensor trembling on the desk is not use
-    // One event of the system pointer: its message and where it takes the pointer.
-    void event(bool injected, UINT message, POINT at, uint64_t now);
+    // One event of the system pointer: its message and where it takes the pointer. `moved` is how far the
+    // device of this event itself went, in pixels, when it tells; else that is taken from the positions.
+    void event(bool injected, UINT message, POINT at, uint64_t now, std::optional<int> moved = std::nullopt);
     bool active(uint64_t now) const;
     // Where the owner left the pointer (physical desktop pixels).
     std::optional<POINT> position() const;

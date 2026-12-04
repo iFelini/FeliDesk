@@ -452,6 +452,26 @@ void testInput() {
     }
     CHECK(emoji);
     drain();
+    // a release that is lost on the way: the viewer holds nothing and moves about, and the other side lets go
+    click.flags = kInputDown | kInputHasPosition;
+    session->sendInput(click);
+    CHECK(next(ButtonPress, ev) && ev.xbutton.button == 1);
+    session->forgetHeldButtons();
+    InputEvent wander{};
+    wander.type = static_cast<uint8_t>(InputType::MouseMove);
+    bool letGo = false;
+    for (int i = 0; i < 120 && !letGo; ++i) {
+        normal(400 + i % 40, 360, wander);
+        session->sendInput(wander);
+        sleepMs(50);
+        XSync(x, False);
+        while (XPending(x)) {
+            XNextEvent(x, &ev);
+            letGo = letGo || (ev.type == ButtonRelease && ev.xbutton.button == 1);
+        }
+    }
+    CHECK(letGo);
+    drain();
     // a key left down is let go when the session ends
     key(0x1E, false, true);
     CHECK(next(KeyPress, ev));

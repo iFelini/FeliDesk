@@ -14,14 +14,24 @@ InputInjector::InputInjector() = default;
 InputInjector::~InputInjector() { releaseAll(); }
 
 bool InputInjector::connect() {
-    if (display_) return true;
-    if (failed_) return false;
+    if (display_ && !display_->lost()) return true;
+    if (display_) {
+        FD_WARN("remote input: the connection with the desktop was lost; made again");
+        display_.reset();
+        buttons_ = 0;
+        meant_.clear();
+    }
+    // a desktop that cannot be reached now may be a moment later: tried again, not given up for the session
+    const uint64_t now = steadyMs();
+    if (now < retryAt_) return false;
     display_ = x11::Display::open();
     if (!display_) {
-        failed_ = true;  // said once: there is no X server, or no XTest in it
-        FD_WARN("remote input cannot be applied: no X server to send it to");
+        retryAt_ = now + 3000;
+        if (!failed_) FD_WARN("remote input cannot be applied: no desktop to send it to");  // said once
+        failed_ = true;
         return false;
     }
+    failed_ = false;
     return true;
 }
 
@@ -36,6 +46,19 @@ void InputInjector::move(uint16_t x, uint16_t y) {
     const double h = std::max<long>(1, rect_.bottom - rect_.top - 1);
     display_->movePointer(static_cast<int>(std::floor(rect_.left + x / 65535.0 * w + 0.5)),
                           static_cast<int>(std::floor(rect_.top + y / 65535.0 * h + 0.5)));
+}
+
+// A letter or a sign of a shortcut is the key that writes it on the keyboard here, wherever the layout has
+// it: Ctrl+Z is Ctrl+Z on a French keyboard too. The other keys are where every keyboard has them.
+int InputInjector::keyMeaning(uint16_t vk) {
+    int found = 0;
+    if (vk >= 'A' && vk <= 'Z') {
+        found = display_->keyWriting(static_cast<unsigned long>('a' + (vk - 'A')));  // the keysym of the small letter
+    } else {
+        const char* signs = vk == 0xBB ? "+=" : vk == 0xBC ? "," : vk == 0xBD ? "-" : vk == 0xBE ? "." : "";
+        for (; *signs && !found; ++signs) found = display_->keyWriting(static_cast<unsigned long>(*signs));
+    }
+    return found ? found : virtualKeyToEvdev(vk);
 }
 
 void InputInjector::apply(const InputEvent& e) {
@@ -61,7 +84,16 @@ void InputInjector::apply(const InputEvent& e) {
             break;
         case InputType::Key: {
             // by position when the viewer sent a scan code, else by the meaning of the key
-            const int evdev = e.scan ? scanToEvdev(e.scan, (e.flags & kInputExtended) != 0) : virtualKeyToEvdev(e.vk);
+            int evdev = 0;
+            if (e.scan) {
+                evdev = scanToEvdev(e.scan, (e.flags & kInputExtended) != 0);
+            } else if (const auto it = meant_.find(e.vk); it != meant_.end()) {
+                evdev = it->second;  // the same key to the end, also if the layout changed meanwhile
+                if (!down) meant_.erase(it);
+            } else {
+                evdev = keyMeaning(e.vk);
+                if (down && evdev) meant_[e.vk] = evdev;
+            }
             if (evdev) display_->key(evdev, down);
             break;
         }
@@ -86,6 +118,7 @@ void InputInjector::apply(const InputEvent& e) {
             pendingSurrogate_ = 0;
             display_->releaseAll();
             buttons_ = 0;
+            meant_.clear();
             break;
     }
 }
@@ -94,6 +127,7 @@ void InputInjector::releaseAll() {
     std::lock_guard lock(mutex_);
     pendingSurrogate_ = 0;
     buttons_ = 0;
+    meant_.clear();
     if (display_) display_->releaseAll();
 }
 

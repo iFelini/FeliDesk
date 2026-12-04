@@ -154,8 +154,10 @@ bool RateController::update(uint64_t now) {
         }
     } else {
         // nothing confirmed for long, with frames on their way: they are stuck somewhere
+        // a large frame on a slow line is not stuck while it is merely being sent
+        const uint64_t itsTime = flight_.empty() || !rate_ ? 0 : flight_.front().bytes * 8'000'000ull / rate_;
         const bool stalled =
-            delay_ == UINT64_MAX && !flight_.empty() && now > flight_.front().at + base() + 400'000;
+            delay_ == UINT64_MAX && !flight_.empty() && now > flight_.front().at + base() + 400'000 + itsTime;
         const bool queueing = delay_ != UINT64_MAX && delay_ > kHighDelayUs;
         if (loss_ || stalled || queueing) {
             // one step at a time: the effect of the last shows only after a round trip

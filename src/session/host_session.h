@@ -111,6 +111,11 @@ private:
     int inputCount_ = 0;
     uint16_t motionSequence_ = 0;  // newest movement applied from the motion channel
     bool motionSeen_ = false;
+#ifndef _WIN32
+    // movements without a button that come while one is held here (guarded by inputGate_)
+    uint64_t buttonEventAt_ = 0, freeSince_ = 0;
+    int freeMoves_ = 0;
+#endif
     // present while the viewer may use mouse and keyboard; guarded by inputGate_
     std::unique_ptr<input::RemoteControlScope> control_;
     void trackRemoteControl(bool controlled);
@@ -118,6 +123,10 @@ private:
     std::string peerLabel() const override;
     fs::path sharedRoot() const override;
     void reportLayout();
+#ifndef _WIN32
+    void reportTimings();
+    unsigned timingsSeen_ = 0;
+#endif
     void watchOwner();   // while the viewer may control
     void watchOwnerAgain();
     void reportOwner();

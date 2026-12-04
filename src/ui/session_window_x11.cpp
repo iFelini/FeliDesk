@@ -17,6 +17,7 @@
 #include "ui/strings.h"
 
 // Xlib last: its macros (None, Bool, Status ...) must not reach the headers above
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -26,6 +27,8 @@
 namespace fd::ui {
 
 using namespace theme;
+
+constexpr uint64_t kMoveEveryMs = 8;  // between one movement sent and the next
 
 SessionWindow::SessionWindow(std::shared_ptr<ViewerSession> session) : session_(std::move(session)) {}
 
@@ -94,14 +97,24 @@ void SessionWindow::paintVideo(Ui& ui, const ViewerSnapshot& s) {
         remoteW_ = img.width;
         remoteH_ = img.height;
         const float scale = std::min(area.w / img.width, area.h / img.height);
-        video_ = {area.cx() - img.width * scale / 2, area.cy() - img.height * scale / 2, img.width * scale, img.height * scale};
+        // on whole pixels of the screen: a picture shown as it is stays as sharp as it is
+        const float k = dpiScale();
+        auto whole = [k](float v) { return std::round(v * k) / k; };
+        video_ = {whole(area.cx() - img.width * scale / 2), whole(area.cy() - img.height * scale / 2), whole(img.width * scale),
+                  whole(img.height * scale)};
         c.frame(img.plane[0].data(), img.width, img.height, img.stride[0], video_);
+        drawn_ = img.times;
         have = true;
     });
     if (!have) {
         c.text(tr(L"Aspetto la prima immagine…", L"Waiting for the first picture…"), area, {16, Weight::Light, kTextSoft, Align::Center});
         ui.animate();
     }
+}
+
+void SessionWindow::presented() {
+    if (!detached_ && drawn_.decodedUs) session_->receiver().shown(drawn_);
+    drawn_ = {};
 }
 
 void SessionWindow::setFullscreen(bool on) {
@@ -215,9 +228,127 @@ bool SessionWindow::toNormalized(float x, float y, uint16_t& nx, uint16_t& ny) c
 
 void SessionWindow::releaseRemoteInput() {
     buttonsDown_ = 0;
+    keyboard_.reset();
+    pendingMove_.reset();
     InputEvent e{};
     e.type = static_cast<uint8_t>(InputType::ReleaseAll);
     session_->sendInput(e);
+}
+
+namespace {
+
+// the X numbers of the buttons that are forwarded, and the ones the other computer knows them by
+int16_t remoteButton(unsigned b) { return b == 1 ? 0 : b == 3 ? 1 : b == 2 ? 2 : b == 8 ? 3 : 4; }
+// the bit of a button in the state of an X event; the side buttons have none
+unsigned stateBit(unsigned b) { return b == 1 ? Button1Mask : b == 2 ? Button2Mask : b == 3 ? Button3Mask : 0; }
+
+}  // namespace
+
+void SessionWindow::releaseButton(unsigned b, float x, float y) {
+    buttonsDown_ &= ~(1u << b);
+    InputEvent m{};
+    m.type = static_cast<uint8_t>(InputType::MouseButton);
+    m.data = remoteButton(b);
+    if (toNormalized(x, y, m.x, m.y)) m.flags = kInputHasPosition;
+    pendingMove_.reset();  // the release says where the pointer is
+    session_->sendInput(m);
+}
+
+void SessionWindow::syncControl() {
+    const bool now = session_->canControl();
+    if (now == controlling_) return;
+    controlling_ = now;
+    // whatever was held belongs to before: also after a reconnection, or control taken and given back
+    if (now) releaseRemoteInput();
+    buttonsDown_ = 0;
+    keyboard_.reset();
+    pendingMove_.reset();
+}
+
+void SessionWindow::checkButtons(unsigned state, float x, float y) {
+    for (unsigned b = 1; b <= 3; ++b) {
+        if (state & stateBit(b)) continue;
+        uiButtons_ &= ~(1u << b);
+        if (buttonsDown_ & (1u << b)) {
+            FD_INFO("input: the release of button {} never came: sent now", b);
+            releaseButton(b, x, y);
+        }
+    }
+    // the same for the toolbar taken hold of: nothing holds it, and it stays where it is
+    if (!(state & Button1Mask)) barHeld_ = false;
+}
+
+void SessionWindow::checkHeld() {
+    unsigned buttons = 0;
+    float x = 0, y = 0;
+    char keys[32];
+    if (!heldNow(buttons, x, y, keys)) return;
+    checkButtons(buttons, x, y);
+    std::vector<unsigned> gone;
+    for (const auto& [code, release] : keyboard_.held())
+        if (!(keys[(code / 8) % 32] & (1 << (code % 8)))) gone.push_back(code);
+    for (const unsigned code : gone) {
+        FD_INFO("input: the release of a key never came: sent now");
+        send(keyboard_.release(code));
+    }
+}
+
+void SessionWindow::send(const std::vector<InputEvent>& events) {
+    for (const InputEvent& e : events) session_->sendInput(e);
+}
+
+bool SessionWindow::positional() {
+    if (physicalKeys_) return true;
+    const uint32_t theirs = session_->hostLayout();
+    if (!theirs) return false;  // it cannot be told: characters arrive right whatever it is
+    const uint64_t now = steadyMs();
+    if (!layoutAt_ || now - layoutAt_ >= 500) {
+        layoutAt_ = now;
+        myLayout_ = input::serverLayoutId(xDisplay());
+    }
+    return theirs == myLayout_;
+}
+
+// By their place, the keys must come here as they are, dead keys too: the other computer composes them
+bool SessionWindow::wantsRawKeys() {
+    return !detached_ && !ui_.textFocused() && popup_ == Popup::None && session_->canControl() && positional();
+}
+
+input::LocalKey SessionWindow::localKey(void* raw) {
+    input::LocalKey k = input::describeKey(&static_cast<XEvent*>(raw)->xkey);
+    k.text = textOf(raw);
+    return k;
+}
+
+void SessionWindow::sendPendingMove() {
+    if (!pendingMove_) return;
+    lastMove_ = steadyMs();
+    session_->sendInput(*pendingMove_);
+    pendingMove_.reset();
+}
+
+int SessionWindow::everyRound() {
+    constexpr int kCheckEveryMs = 200;
+    if (detached_) return -1;
+    syncControl();
+    if (!controlling_) return -1;
+    int wait = -1;
+    if (pendingMove_) {
+        const uint64_t since = steadyMs() - lastMove_;
+        if (since >= kMoveEveryMs)
+            sendPendingMove();
+        else
+            wait = static_cast<int>(kMoveEveryMs - since);
+    }
+    if (buttonsDown_ || !keyboard_.held().empty()) {
+        const uint64_t now = steadyMs();
+        if (now - checkedAt_ >= kCheckEveryMs) {
+            checkedAt_ = now;
+            checkHeld();
+        }
+        wait = wait < 0 ? kCheckEveryMs : std::min(wait, kCheckEveryMs);
+    }
+    return wait;
 }
 
 // The mouse and the keyboard of this window go to the other computer, except where the interface of the
@@ -226,19 +357,23 @@ bool SessionWindow::onRaw(void* raw) {
     XEvent& e = *static_cast<XEvent*>(raw);
     if (detached_) return false;
     const ViewerSnapshot s = session_->snapshot();
+    syncControl();
     if (s.state != ViewerState::Active) return false;
     const float k = dpiScale();
     switch (e.type) {
         case MotionNotify: {
-            if (!session_->canControl() || barHeld_) return false;
             const float x = e.xmotion.x / k, y = e.xmotion.y / k;
+            checkButtons(e.xmotion.state, x, y);
+            if (!session_->canControl() || barHeld_) return false;
             // while a button is held on the other computer, the movement is its, wherever it goes
             if (!buttonsDown_ && (overChrome(x, y) || popup_ != Popup::None || !video_.contains(x, y))) return false;
-            if (steadyMs() - lastMove_ < 8) return false;  // about 120 moves a second is plenty
-            lastMove_ = steadyMs();
             InputEvent m{};
             m.type = static_cast<uint8_t>(InputType::MouseMove);
-            if (toNormalized(x, y, m.x, m.y)) session_->sendInput(m);
+            if (!toNormalized(x, y, m.x, m.y)) return false;
+            pendingMove_ = m;
+            // about 120 moves a second is plenty; the one that comes too soon goes a moment later (everyRound),
+            // so that the pointer over there always ends where this one stopped
+            if (steadyMs() - lastMove_ >= kMoveEveryMs) sendPendingMove();
             return false;  // the interface also sees the movement
         }
         case ButtonPress:
@@ -248,6 +383,11 @@ bool SessionWindow::onRaw(void* raw) {
             const unsigned b = e.xbutton.button;
             const unsigned bit = b < 32 ? 1u << b : 0;
             const bool wheel = b >= 4 && b <= 7;
+            // a press tells what else is held (not this button yet)
+            if (press && !wheel) {
+                checkButtons(e.xbutton.state, x, y);
+                if (!keyboard_.held().empty()) checkHeld();  // no click with a modifier left held over there
+            }
             // a click that began on the interface ends there
             if (!press && (uiButtons_ & bit)) {
                 uiButtons_ &= ~bit;
@@ -272,18 +412,21 @@ bool SessionWindow::onRaw(void* raw) {
             if (b == 1 || b == 2 || b == 3 || b == 8 || b == 9) {
                 if (!press && !held) return false;  // a release without a forwarded press belongs to this window
                 m.type = static_cast<uint8_t>(InputType::MouseButton);
-                m.data = b == 1 ? 0 : b == 3 ? 1 : b == 2 ? 2 : b == 8 ? 3 : 4;
+                m.data = remoteButton(b);
                 if (press) {
                     ui_.clearFocus();
                     buttonsDown_ |= bit;
+                    uiButtons_ &= ~bit;  // a button is held either here or over there
                 } else {
                     buttonsDown_ &= ~bit;
                 }
+                pendingMove_.reset();  // the click says where the pointer is
             } else if (wheel) {
                 if (!press) return true;
                 m.type = static_cast<uint8_t>(InputType::Wheel);
                 m.data = static_cast<int16_t>(b == 4 || b == 7 ? 120 : -120);
                 m.flags = static_cast<uint8_t>(kInputHasPosition | (b >= 6 ? kInputHorizontal : 0));
+                pendingMove_.reset();
             } else {
                 return false;
             }
@@ -292,51 +435,26 @@ bool SessionWindow::onRaw(void* raw) {
         }
         case KeyPress:
         case KeyRelease: {
-            const KeySym sym = XLookupKeysym(&e.xkey, 0);
-            if (e.type == KeyPress && sym == XK_Return && (e.xkey.state & ControlMask) && (e.xkey.state & Mod1Mask)) {
+            const unsigned code = e.xkey.keycode;
+            if (e.type == KeyPress && code && (e.xkey.state & ControlMask) && (e.xkey.state & Mod1Mask) &&
+                XLookupKeysym(&e.xkey, 0) == XK_Return) {
                 releaseRemoteInput();  // Ctrl and Alt are not left held over there
                 setFullscreen(!fullscreen_);
                 return true;
             }
-            // typing in the chat or in a choice stays here
-            if (ui_.textFocused() || popup_ != Popup::None || !session_->canControl()) return false;
-            const bool down = e.type == KeyPress;
-            const auto scan = input::evdevToScan(static_cast<int>(e.xkey.keycode) - 8);
-            InputEvent m{};
-            m.type = static_cast<uint8_t>(InputType::Key);
-            if (scan) {
-                m.scan = scan->scan;
-                m.flags = static_cast<uint8_t>((down ? kInputDown : 0) | (scan->extended ? kInputExtended : 0));
-                session_->sendInput(m);
+            // what is held over there ends there, whatever has the keys here by now
+            if (e.type == KeyRelease) {
+                const std::vector<InputEvent> ups = keyboard_.release(code);
+                if (ups.empty()) return false;
+                sendPendingMove();
+                send(ups);
                 return true;
             }
-            // a key that has no place on a PC keyboard: what it writes is sent as text
-            if (!down) return true;
-            char buf[16];
-            KeySym symbol = NoSymbol;
-            XLookupString(&e.xkey, buf, sizeof buf, &symbol, nullptr);
-            char32_t ch = 0;
-            if (symbol >= 0x01000000 && symbol <= 0x0110FFFF) ch = static_cast<char32_t>(symbol - 0x01000000);
-            else if ((symbol >= 0x20 && symbol <= 0x7E) || (symbol >= 0xA0 && symbol <= 0xFF)) ch = static_cast<char32_t>(symbol);
-            else if (symbol == 0x20AC) ch = 0x20AC;
-            if (ch < 32) return true;
-            char16_t units[2];
-            int count = 1;
-            if (ch > 0xFFFF) {
-                const char32_t v = ch - 0x10000;
-                units[0] = static_cast<char16_t>(0xD800 + (v >> 10));
-                units[1] = static_cast<char16_t>(0xDC00 + (v & 0x3FF));
-                count = 2;
-            } else {
-                units[0] = static_cast<char16_t>(ch);
-            }
-            for (int i = 0; i < count; ++i) {
-                InputEvent t{};
-                t.type = static_cast<uint8_t>(InputType::Text);
-                t.flags = kInputDown;
-                t.data = static_cast<int16_t>(units[i]);
-                session_->sendInput(t);
-            }
+            // typing in the chat or in a choice stays here
+            if (ui_.textFocused() || popup_ != Popup::None || !session_->canControl()) return false;
+            sendPendingMove();  // a key acts where the pointer is
+            const bool places = positional();
+            send(keyboard_.press(localKey(raw), places));
             return true;
         }
         case FocusOut:
