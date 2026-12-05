@@ -329,6 +329,7 @@ void testConfig(const fs::path& root) {
         Config n(fresh);
         CHECK(!n.settings().defaultPermissions.files && !n.settings().unattendedPermissions.files);
         CHECK(n.settings().defaultPermissions.view && n.settings().defaultPermissions.control);
+        CHECK(!n.settings().defaultPermissions.audio);  // no audio until the owner says so
         n.update([](Settings& s) { s.defaultPermissions.files = true; });
     }
     CHECK(Config(fresh).settings().defaultPermissions.files);  // what the owner chose stays

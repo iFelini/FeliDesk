@@ -17,7 +17,8 @@ namespace fd::ui {
 using namespace theme;
 
 namespace {
-constexpr float kBarWidth = 680, kBarHeight = 64, kExpandedHeight = 540;
+constexpr float kBarWidth = 580, kBarHeight = 60, kExpandedHeight = 540;
+constexpr float kPermissionsHeight = kBarHeight + PermissionsPanel::kHeight;
 constexpr float kPillWidth = 164, kPillHeight = 40;
 // in DIPs: the distance kept from the edges, how near they draw the island, and how far it
 // must be pushed beyond one to cross to another screen
@@ -272,7 +273,9 @@ void IndicatorWindow::resizeIsland() {
     const float scale = dpiScale();
     const int w = static_cast<int>((collapsed_ ? kPillWidth : kBarWidth) * scale);
     const int h = static_cast<int>(
-        (collapsed_ ? kPillHeight : panel_ == Panel::None ? kBarHeight : kExpandedHeight) * scale);
+        (collapsed_ ? kPillHeight : panel_ == Panel::None          ? kBarHeight
+                 : panel_ == Panel::Permissions ? kPermissionsHeight
+                                                : kExpandedHeight) * scale);
     RECT now{};
     GetWindowRect(hwnd_, &now);
     const RECT area = workArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
@@ -425,7 +428,7 @@ void IndicatorWindow::pill(Ui& ui) {
     const Rect all = clientRect();
     constexpr float round = 28;
     const float edge = (all.h - round) / 2;
-    c.fill(all, Color(kPanel, 0.94f), all.h / 2);
+    c.fill(all, Color(kPanel), all.h / 2);
     c.stroke(all, kLineStrong, all.h / 2);
     const Color live(s.interrupted ? kWarning : kDanger);
     c.circle(edge + round / 2, all.cy(), round / 2, live.alpha(0.25f));
@@ -444,33 +447,33 @@ void IndicatorWindow::draw(Ui& ui) {
     Canvas& c = ui.c;
     const HostSnapshot s = session_->snapshot();
     Rect all = clientRect();
-    // round like the toolbar of whoever is connected
+    // round like the toolbar of whoever is connected; opaque, so that nothing behind competes
     const float radius = panel_ == Panel::None ? all.h / 2 : kBarHeight / 2;
-    c.fill(all, Color(kPanel, 0.96f), radius);
+    c.fill(all, Color(kPanel), radius);
     c.stroke(all, kLineStrong, radius);
     Rect bar = all.takeTop(kBarHeight);
-    Rect in = bar.inset(12, 12);  // the same room on every side
+    Rect in = bar.inset(12, 13);  // the buttons are 34 high
 
     // "live" dot: someone can see this screen. It is deliberately not animated, because a
     // moving indicator would force a continuous video stream.
     const Color live(s.interrupted ? kWarning : kDanger);
-    c.circle(in.x + 20, bar.cy(), 20, live.alpha(0.2f));
-    c.circle(in.x + 20, bar.cy(), 6.5f, live);
-    in.takeLeft(40);
-    const float gripX = in.x + 9;
-    in.takeLeft(26);
+    const Rect dot = in.takeLeft(34, 4);
+    c.circle(dot.cx(), dot.cy(), 17, live.alpha(0.22f));
+    c.circle(dot.cx(), dot.cy(), 5.5f, live);
+    const float gripX = in.x + 4;
+    in.takeLeft(18);
 
     const std::wstring stop = tr(L"Disconnetti", L"Disconnect");
-    const float stopW = ui.buttonWidth(stop, false, 40);
-    if (ui.button("ind.stop", in.takeRight(stopW, 10), stop, ButtonKind::Danger)) session_->disconnect();
+    const float stopW = ui.buttonWidth(stop, false, 34);
+    if (ui.button("ind.stop", in.takeRight(stopW, 8), stop, ButtonKind::Danger)) session_->disconnect();
     auto button = [&](const char* id, const char* iconPath, std::wstring_view tip, Panel panel, bool enabled,
                       int badge = 0) {
-        const Rect slot = in.takeRight(40, 6);
+        const Rect slot = in.takeRight(34, 4);
         if (ui.iconButton(id, slot, iconPath, panel_ == Panel::None ? L"" : tip,
                           panel_ == panel ? ButtonKind::Light : ButtonKind::Ghost, enabled, badge))
             ui.defer([this, panel] { select(panel); });
     };
-    if (ui.iconButton("ind.collapse", in.takeRight(40, 6), icon::kChevronUp,
+    if (ui.iconButton("ind.collapse", in.takeRight(34, 4), icon::kChevronUp,
                       panel_ == Panel::None ? L"" : tr(L"Riduci", L"Collapse"), ButtonKind::Ghost))
         ui.defer([this] { collapse(true); });
     button("ind.files", icon::kFolder, tr(L"File", L"Files"), Panel::Files,
@@ -479,43 +482,38 @@ void IndicatorWindow::draw(Ui& ui) {
            panel_ == Panel::Chat ? 0 : session_->unreadChat());
     button("ind.perms", icon::kShield, tr(L"Permessi", L"Permissions"), Panel::Permissions, true);
 
-    const std::wstring who = widen(session_->remoteName());
-    c.text(s.interrupted ? tr(L"Collegamento interrotto…", L"Connection interrupted…")
-           : s.permissions.control
-               ? who + tr(L" sta controllando questo PC", L" is controlling this PC")
-               : who + tr(L" sta guardando questo PC", L" is viewing this PC"),
-           {in.x, bar.y + 12, in.w, 20}, {13.5f, Weight::Medium});
-    c.text(formatId(s.peerId) + L"  ·  " +
-               formatDuration(s.activeSinceMs ? (steadyMs() - s.activeSinceMs) / 1000 : 0) + L"  ·  Ctrl+Alt+F12",
-           {in.x, bar.y + 33, in.w, 18}, {11.5f, Weight::Light, kTextDim});
+    const std::wstring stopKey = L"Ctrl+Alt+F12";
+    std::wstring state = s.interrupted           ? tr(L"collegamento interrotto…", L"connection interrupted…")
+                         : s.permissions.control ? tr(L"sta controllando", L"controlling")
+                         : s.permissions.view    ? tr(L"sta guardando", L"viewing")
+                                                 : tr(L"collegato", L"connected");
+    state += L" · " + formatDuration(s.activeSinceMs ? (steadyMs() - s.activeSinceMs) / 1000 : 0);
+    // the permissions panel names the key in its footer
+    if (panel_ != Panel::Permissions && !stopKey.empty()) state += L" · " + stopKey;
+    c.text(widen(session_->remoteName()), {in.x, bar.y + 11, in.w, 20}, {13.5f, Weight::Medium});
+    c.text(state, {in.x, bar.y + 31, in.w, 18}, {11.5f, Weight::Light, kTextSoft});
+    // who it is and how the picture travels, for whoever wants to know (the closed bar has no
+    // room below it for a tooltip)
+    if (panel_ != Panel::None && ui.hovered(dot)) {
+        std::wstring details = formatId(s.peerId);
+        if (!s.video.encoder.empty()) {
+            wchar_t info[200];
+            swprintf_s(info, L" · %d × %d · %.0f fps · %.1f Mbit/s", s.video.width, s.video.height,
+                       s.video.sentFps, s.video.targetKbps / 1000.0);
+            details += info;
+        }
+        ui.tooltip(dot, details);
+    }
 
     grip(ui, gripX, bar.cy());
     if (panel_ == Panel::None) return;
-    c.fill({16, kBarHeight - 1, all.w - 32, 1}, kLine);
+    c.fill({14, kBarHeight - 1, all.w - 28, 1}, kLine);
     Rect body = all.inset(20, 12);
     if (panel_ == Panel::Permissions) {
         Permissions p = s.permissions;
-        c.text(tr(L"Le modifiche valgono subito.", L"Changes apply immediately."), body.takeTop(24, 8),
-               {12.5f, Weight::Light, kTextDim});
-        auto row = [&](const char* id, const wchar_t* text, bool& value) {
-            const Rect r = body.takeTop(48, 6);
-            c.fill(r, Color(kWhite, 0.03f), 24);
-            c.text(text, r.inset(18, 0), {14, Weight::Regular});
-            if (ui.toggle(id, r.right() - 14, r.cy(), value)) value = !value;
-        };
-        row("ind.p.view", tr(L"Vedere lo schermo", L"See the screen"), p.view);
-        row("ind.p.control", tr(L"Controllare mouse e tastiera", L"Control mouse and keyboard"), p.control);
-        row("ind.p.audio", tr(L"Ascoltare l'audio", L"Hear audio"), p.audio);
-        row("ind.p.files", tr(L"Accesso al File System", L"File system access"), p.files);
-        row("ind.p.shared", tr(L"Cartella condivisa", L"Shared folder"), p.shared);
-        row("ind.p.clip", tr(L"Condividere gli appunti", L"Share the clipboard"), p.clipboard);
+        permissionsPanel_.draw(ui, all, p,
+                               stopKey.empty() ? stopKey : stopKey + tr(L" chiude", L" closes"));
         if (!(p == s.permissions)) session_->setPermissions(p);
-        if (!s.video.encoder.empty()) {
-            wchar_t info[200];
-            swprintf_s(info, L"%d × %d · %.0f fps · %.1f Mbit/s · %ls", s.video.width, s.video.height,
-                       s.video.sentFps, s.video.targetKbps / 1000.0, widen(s.video.encoder).c_str());
-            c.text(info, body.takeBottom(22), {11.5f, Weight::Light, kTextDim, Align::Center});
-        }
     } else if (panel_ == Panel::Chat) {
         chat_.draw(ui, body, session_, hwnd_);
     } else {

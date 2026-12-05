@@ -21,6 +21,12 @@ sopra (libdatachannel al commit `bdd115e4f8f303591cb8d1932efed4375036a112`, libj
 licenza, sono in `patches/libjuice-peer-filter.patch` nel repository
 https://github.com/maxim-cognigni/FeliDesk.
 
+## Solo per compilare la versione Linux
+
+Per la codifica sulle schede NVIDIA si usano le intestazioni di **nv-codec-headers** (ffnvcodec, licenza MIT,
+https://git.videolan.org/?p=ffmpeg/nv-codec-headers.git), prese dalla distribuzione. Le librerie di NVIDIA non
+sono distribuite: sono quelle del driver installato.
+
 ## Componenti di Windows
 
 Cattura (DXGI Desktop Duplication, GDI), codifica e decodifica H.264/H.265 (Media Foundation e

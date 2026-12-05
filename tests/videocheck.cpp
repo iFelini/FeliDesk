@@ -13,6 +13,9 @@
 
 #include "video/cpu_image.h"
 #include "video/openh264_codec.h"
+#ifdef FD_HAVE_NVENC
+#include "video/nvenc_codec.h"
+#endif
 
 using namespace fd;
 using namespace fd::video;
@@ -313,12 +316,79 @@ void testTurned() {
         check(((ax - ox) * (by - oy) - (ay - oy) * (bx - ox)) == (t < 4 ? 1 : -1), "hand of a turned picture");
     }
 }
+#ifdef FD_HAVE_NVENC
+// The encoder of an NVIDIA card, read back with the software decoder, and both timed on the same
+// pictures. Skipped where there is no such card.
+void testCard() {
+    for (const auto& [w, h] : {std::pair{1280, 720}, std::pair{1920, 1080}, std::pair{2560, 1440}}) {
+        CpuEncoderConfig config;
+        config.width = w;
+        config.height = h;
+        config.bitrate = w * h * 5;
+        auto card = createNvencEncoder(config);
+        if (!card) {
+            std::printf("no NVIDIA encoder here: skipped\n");
+            return;
+        }
+        auto cpu = CpuH264Encoder::create(config);
+        for (H264Encoder* enc : {static_cast<H264Encoder*>(card.get()), static_cast<H264Encoder*>(cpu.get())}) {
+            auto dec = CpuH264Decoder::create();
+            Image yuv, shown;
+            double ms = 0, total = 0, worst = 99;
+            size_t bytes = 0;
+            int pictures = 0;
+            for (int i = 0; i < 90; ++i) {
+                const Image scene = makeScene(w, h, i);
+                bgraToI420(scene.plane[0].data(), scene.stride[0], w, h, yuv);
+                std::vector<CpuEncodedFrame> out;
+                const double t = nowMs();
+                CHECK(enc->encode(yuv, uint64_t(i) * 16667, i == 45, out));
+                ms += nowMs() - t;
+                if (i == 0) CHECK(out.size() == 1 && out[0].keyFrame && hasNal(out[0].data, 7) && hasNal(out[0].data, 8));
+                if (i == 45) CHECK(out.size() == 1 && out[0].keyFrame && hasNal(out[0].data, 7));
+                for (const auto& f : out) {
+                    bytes += f.data.size();
+                    bool failed = false;
+                    if (dec->decode(f.data.data(), f.data.size(), shown, failed)) {
+                        const double q = psnr(scene, shown);
+                        worst = std::min(worst, q);
+                        total += q;
+                        ++pictures;
+                    }
+                    CHECK(!failed);
+                }
+            }
+            CHECK(pictures == 90);
+            CHECK(total / std::max(pictures, 1) > 30 && worst > 25);
+            std::printf("%dx%d %s: encode %.2f ms, %.1f kB per frame, PSNR %.1f dB average, %.1f dB worst\n", w, h,
+                        enc->name().c_str(), ms / 90, double(bytes) / 90 / 1024, total / std::max(pictures, 1), worst);
+        }
+        size_t before = 0, after = 0;
+        for (int i = 0; i < 90; ++i) {
+            if (i == 30) card->setBitrate(1'000'000);
+            Image yuv;
+            bgraToI420(makeScene(w, h, 100 + i, true).plane[0].data(), w * 4, w, h, yuv);
+            std::vector<CpuEncodedFrame> out;
+            CHECK(card->encode(yuv, uint64_t(100 + i) * 16667, false, out));
+            for (const auto& f : out) {
+                if (i < 30) before += f.data.size();
+                if (i >= 60) after += f.data.size();
+            }
+        }
+        std::printf("  after lowering to 1 Mbit/s: %zu kB per 30 frames instead of %zu kB\n", after / 1024, before / 1024);
+        CHECK(after * 2 < before);
+    }
+}
+#endif
 }  // namespace
 
 int main() {
     testColour();
     testTurned();
     testCodec();
+#ifdef FD_HAVE_NVENC
+    testCard();
+#endif
     std::printf("%d checks, %d failure%s\n", gChecks, gFailures, gFailures == 1 ? "" : "s");
     return gFailures ? 1 : 0;
 }

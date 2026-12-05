@@ -6,6 +6,17 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.14.0",
+         {{L"Pannello dei permessi nuovo, più compatto: schede pronte (Completo, Solo guardare, Con controllo, "
+           L"Personalizzato) e riquadri che si accendono e spengono con un clic.",
+           L"A new, more compact permissions panel: ready-made tabs (Full, View only, With control, Custom) and "
+           L"tiles switched on and off with a click."},
+          {L"Una nuova richiesta di accesso parte con l'audio spento: lo accende chi vuole farlo ascoltare.",
+           L"A new connection request starts with the audio off: the owner turns it on to let it be heard."},
+          {L"Su Linux, con una scheda NVIDIA, il video è compresso dalla scheda e non più dal processore.",
+           L"On Linux, with an NVIDIA card, the picture is compressed by the card instead of the processor."}},
+         {},
+         {}},
         {"1.13.0",
          {{L"Meno ritardo, anche mentre un gioco tiene occupata la scheda video: FeliDesk ha la precedenza su di essa.",
            L"Less delay, also while a game keeps the graphics card busy: FeliDesk gets precedence on it."},

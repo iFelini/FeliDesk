@@ -24,16 +24,26 @@ struct CpuEncodedFrame {
     uint64_t timestampUs = 0;
 };
 
-class CpuH264Encoder {
+// What a host encodes with: the processor (below) or a graphics card (nvenc_codec.h).
+class H264Encoder {
+public:
+    virtual ~H264Encoder() = default;
+    // Encodes one picture (even sizes). False when the encoder failed and must be recreated.
+    // Nothing is added to `out` for a frame the rate control skipped.
+    virtual bool encode(const Image& i420, uint64_t timestampUs, bool forceKeyFrame, std::vector<CpuEncodedFrame>& out) = 0;
+    virtual void setBitrate(int bitsPerSecond) = 0;
+    virtual const std::string& name() const = 0;
+    virtual bool hardware() const { return false; }
+};
+
+class CpuH264Encoder : public H264Encoder {
 public:
     // Null if OpenH264 cannot be started.
     static std::unique_ptr<CpuH264Encoder> create(const CpuEncoderConfig& config);
-    ~CpuH264Encoder();
-    // Encodes one picture (even sizes). False when the encoder failed and must be recreated.
-    // Nothing is added to `out` for a frame the rate control skipped.
-    bool encode(const Image& i420, uint64_t timestampUs, bool forceKeyFrame, std::vector<CpuEncodedFrame>& out);
-    void setBitrate(int bitsPerSecond);
-    const std::string& name() const { return name_; }
+    ~CpuH264Encoder() override;
+    bool encode(const Image& i420, uint64_t timestampUs, bool forceKeyFrame, std::vector<CpuEncodedFrame>& out) override;
+    void setBitrate(int bitsPerSecond) override;
+    const std::string& name() const override { return name_; }
 
 private:
     CpuH264Encoder() = default;

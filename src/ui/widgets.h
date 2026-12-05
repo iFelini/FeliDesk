@@ -80,6 +80,10 @@ public:
     bool textInput(const std::string& id, const Rect& r, std::wstring& value, const TextOptions& options);
     void tooltip(const Rect& r, std::wstring_view text);
     void card(const Rect& r, float radius = 26);
+    // The keyboard's ring around a control that is drawn outside this class (see clicked).
+    void focusMark(const std::string& id, const Rect& r, float radius) {
+        if (focus_ == id) focusRing(r, radius);
+    }
 
     // Vertical scrolling region. Returns the current offset; call endScroll with the
     // total content height.

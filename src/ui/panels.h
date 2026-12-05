@@ -1,6 +1,7 @@
 // Chat and file transfer panels, shared by the viewer's session window and the host's
 // session indicator.
 #pragma once
+#include <optional>
 #include <set>
 
 #include "session/session.h"
@@ -12,6 +13,26 @@
 #endif
 
 namespace fd::ui {
+
+// The ready-made sets of permissions offered as tabs; anything else is the custom one.
+enum class PermissionPreset { Full, View, Control, Custom };
+// What a ready-made set switches on (not for Custom). None of them opens the whole file system:
+// that one is only ever switched on by its own tile.
+Permissions presetPermissions(PermissionPreset preset);
+PermissionPreset presetOf(const Permissions& permissions);
+
+// The permissions of whoever is connected, on the host's session indicator: the presets as tabs
+// over a grid that never moves, where the colour of a tile alone says whether it is on.
+class PermissionsPanel {
+public:
+    static constexpr float kHeight = 234;  // below the indicator's bar
+    // Changes `permissions` as the owner clicks; `stopHint` names the key that ends the session.
+    void draw(Ui& ui, Rect area, Permissions& permissions, std::wstring_view stopHint);
+
+private:
+    std::optional<Permissions> custom_;  // the last set of the owner's own, for this session
+    bool onCustom_ = false;              // its tab was chosen, whatever it holds
+};
 
 class ChatPanel {
 public:

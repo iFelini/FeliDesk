@@ -13,8 +13,8 @@ Windows serve il *Media Feature Pack*.
 
 | Pacchetto | Come si usa |
 |---|---|
-| `FeliDesk-Setup-1.13.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
-| `FeliDesk-1.13.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
+| `FeliDesk-Setup-1.14.0.exe` | Installa per l'utente corrente (non servono diritti di amministratore), crea il collegamento nel menu Start e si rimuove da *Impostazioni › App*. |
+| `FeliDesk-1.14.0-portable.zip` | Estrai tutta la cartella e avvia `FeliDesk.exe`. Dati e identità restano nella sottocartella `data`. |
 
 Il programma non è firmato con un certificato commerciale: Windows SmartScreen può mostrare
 "Windows ha protetto il PC". Se il file proviene da te (controlla l'impronta in `SHA256SUMS.txt`),
@@ -82,8 +82,8 @@ software può aggirarlo.
 ### Chi riceve la richiesta
 La finestra mostra nome, ID, codice di verifica e impronta della chiave. Scegli i permessi (schermo,
 mouse e tastiera, audio, **Accesso al File System**, **Cartella condivisa**, appunti) e premi
-**Accetta** o **Rifiuta**. L'**Accesso al File System** è spento in partenza: lo accendi quando serve,
-oppure lo rendi proposto in *Impostazioni › Sicurezza*. Senza risposta la richiesta
+**Accetta** o **Rifiuta**. L'**audio** e l'**Accesso al File System** sono spenti in partenza: li accendi quando
+servono, oppure lo rendi proposto in *Impostazioni › Sicurezza*. Senza risposta la richiesta
 scade dopo 60 secondi.
 
 La casella **Autorizza questo dispositivo…** gli permette di entrare in futuro senza conferma; si
@@ -92,6 +92,8 @@ revoca in *Dispositivi › Autorizzati*.
 ### Durante la sessione, sul PC controllato
 In alto compare sempre l'**indicatore rosso**, con:
 - **Permessi** (modificabili subito), **Chat**, **File**, **Disconnetti**;
+- nei permessi, le schede **Completo** (tutto tranne l'accesso a tutti i file), **Solo guardare**,
+  **Con controllo** e **Personalizzato**, sopra sei riquadri: quelli accesi sono in blu;
 - la freccia in su lo **riduce** a una piccola pillola con il punto rosso (la freccia in giù lo riapre);
 - si **trascina** da qualunque punto che non sia un pulsante, aperto o ridotto (passandoci sopra
   compaiono sei puntini): si **aggancia ai bordi** e non esce dallo schermo; con più schermi, per

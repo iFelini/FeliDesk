@@ -92,7 +92,9 @@ COSA FUNZIONA (provato)
 Con le prove automatiche (sh prove/test-linux.sh prove) su due schermi virtuali, e tra Windows e Linux:
 - collegamento con ID, codice, approvazione, codice di controllo; richiesta di accesso con i
   permessi, isola sempre visibile, chat, fine sessione dal computer controllato;
-- video dello schermo (H.264 in software con OpenH264) a 60 fotogrammi al secondo in locale;
+- video dello schermo (H.264) a 60 fotogrammi al secondo in locale: compresso dalla scheda video se e'
+  NVIDIA (NVENC; provato solo in WSL con una RTX 4070 SUPER), altrimenti dal processore (OpenH264).
+  Per forzare il processore: FELIDESK_SOFTWARE_ENCODER=1. Con AMD e Intel si usa il processore;
 - mouse, tastiera, anche tra layout diversi (per esempio francese e americano, vedi "Tastiere diverse");
 - la finestra di sessione di Windows: barra spostabile e richiudibile, scelta del monitor, solo vista,
   qualita' video, volume, appunti, chat, file, schermata, combinazioni di tasti, statistiche, schermo
@@ -197,7 +199,7 @@ RICOMPILARE (serve cmake, ninja, gcc o clang, e le librerie di sviluppo)
 ------------------------------------------------------------------------
 Debian/Ubuntu:
       sudo apt install build-essential cmake ninja-build pkg-config libx11-dev libxtst-dev libxfixes-dev \
-           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev libwayland-dev libxkbcommon-dev git curl bzip2
+           libxrandr-dev libxi-dev libxext-dev libxrender-dev libpulse-dev libcairo2-dev libfreetype-dev libopenh264-dev libglib2.0-dev libwayland-dev libxkbcommon-dev libffmpeg-nvenc-dev git curl bzip2
 Poi, da GitHub:
       git clone -b linux https://github.com/maxim-cognigni/FeliDesk.git && cd FeliDesk
       sh scripts/fetch-deps.sh

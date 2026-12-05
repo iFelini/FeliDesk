@@ -267,6 +267,14 @@ niri centra le finestre flottanti e disegna il suo anello di selezione come rett
 agli angoli trasparenti; un'applicazione X11 non può cambiare né l'uno né l'altro. La regola per
 `config.kdl` (isola in alto, angoli puliti), provata, è in `LEGGIMI-LINUX.txt`.
 
+### Codifica con la scheda NVIDIA (NVENC)
+`video/nvenc_codec.cpp`: le librerie del driver si caricano mentre il programma gira (servono solo le intestazioni
+`ffnvcodec` per compilare); senza scheda, o se fallisce, si torna a OpenH264. Cattura e conversione dei colori
+restano sul processore. Misure in WSL2 con RTX 4070 SUPER: 1920x1080 in movimento 3,3 ms contro 5,4 ms di
+OpenH264; con immagini difficili la scheda resta sui 2-4 ms a 1080p mentre OpenH264 sale fino a decine di ms
+e salta fotogrammi (la scheda li manda tutti, con meno qualita'). A 2560x1440 in WSL i tempi oscillano (7-11 ms,
+OpenH264 8-10 ms). AMD e Intel (VA-API) non sono fatti: in WSL il driver VA-API non si avvia.
+
 ## Non provato
 - Il relè (STUN/TURN) su Linux e il collegamento tra due PC attraverso il server da Internet.
 - Le prove complete di Windows (`felidesk_tests`) non sono portate: su Linux girano le prove di
@@ -283,7 +291,7 @@ agli angoli trasparenti; un'applicazione X11 non può cambiare né l'uno né l'a
 ## Da fare per il programma completo
 - Farsi controllare su GNOME e KDE in Wayland: portale ScreenCast + PipeWire per la cattura, portale
   RemoteDesktop (con libei) per i comandi; il desktop chiede il consenso all'utente.
-- Codifica H.264 con la scheda video (VA-API) al posto di OpenH264 in software.
+- Codifica H.264 con le schede AMD e Intel (VA-API); con NVIDIA si usa gia' la scheda (NVENC).
 - Pacchetti (.deb, AppImage) e aggiornamento automatico; il binario attuale richiede glibc 2.43.
 - Segreti nel portachiavi (libsecret) al posto del file `seal.key`.
 - Vassoio XEmbed per i desktop senza StatusNotifierItem.

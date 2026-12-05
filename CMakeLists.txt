@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.13.0 LANGUAGES C CXX)
+project(FeliDesk VERSION 1.14.0 LANGUAGES C CXX)
 
 if(WIN32)
   if(NOT MSVC)
@@ -100,7 +100,7 @@ if(WIN32)
 file(GLOB FD_CORE_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/crypto/*.cpp src/net/*.cpp src/session/*.cpp src/video/*.cpp
   src/audio/*.cpp src/input/*.cpp src/files/*.cpp src/update/*.cpp)
-list(FILTER FD_CORE_SOURCES EXCLUDE REGEX "(crypto_mbed|openh264_codec|host_pipeline_x11|receiver_cpu|_posix|_x11|_pulse|_linux|_cairo)[.]cpp$")
+list(FILTER FD_CORE_SOURCES EXCLUDE REGEX "(crypto_mbed|openh264_codec|nvenc_codec|host_pipeline_x11|receiver_cpu|_posix|_x11|_pulse|_linux|_cairo)[.]cpp$")
 add_library(fd_core STATIC ${FD_CORE_SOURCES})
 fd_target(fd_core)
 target_link_libraries(fd_core PUBLIC LibDataChannel::LibDataChannelStatic LibJuice::LibJuiceStatic opus mbedtls
@@ -210,6 +210,15 @@ if(OPENH264_FOUND)
   fd_target(felidesk_videocheck)
   target_link_libraries(felidesk_videocheck PRIVATE fd_core)
   set(FD_HAVE_OPENH264 ON)
+  # NVENC: only the headers (ffnvcodec); the libraries of the driver are loaded while running
+  pkg_check_modules(FFNVCODEC QUIET IMPORTED_TARGET ffnvcodec)
+  if(FFNVCODEC_FOUND)
+    target_sources(fd_core PRIVATE src/video/nvenc_codec.cpp)
+    target_link_libraries(fd_core PUBLIC PkgConfig::FFNVCODEC ${CMAKE_DL_LIBS})
+    target_compile_definitions(fd_core PUBLIC FD_HAVE_NVENC)
+  else()
+    message(STATUS "ffnvcodec headers not found: no encoding on NVIDIA cards")
+  endif()
 else()
   message(STATUS "OpenH264 not found: the video codec and its checks are not built")
 endif()

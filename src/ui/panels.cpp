@@ -16,6 +16,103 @@ namespace fd::ui {
 
 using namespace theme;
 
+Permissions presetPermissions(PermissionPreset preset) {
+    // view, control, audio, files, clipboard, shared
+    switch (preset) {
+        case PermissionPreset::Full: return {true, true, true, false, true, true};
+        case PermissionPreset::View: return {true, false, true, false, false, false};
+        default: return {true, true, false, false, true, false};
+    }
+}
+
+PermissionPreset presetOf(const Permissions& p) {
+    for (auto preset : {PermissionPreset::Full, PermissionPreset::View, PermissionPreset::Control})
+        if (p == presetPermissions(preset)) return preset;
+    return PermissionPreset::Custom;
+}
+
+void PermissionsPanel::draw(Ui& ui, Rect area, Permissions& p, std::wstring_view stopHint) {
+    Canvas& c = ui.c;
+    if (presetOf(p) == PermissionPreset::Custom) custom_ = p;
+    const int selected = static_cast<int>(onCustom_ ? PermissionPreset::Custom : presetOf(p));
+    Rect body = area.inset(14, 0);
+    body.takeTop(12);
+
+    const Rect tabs = body.takeTop(36, 10);
+    c.fill(tabs, Color(0x27252B), 18);
+    const std::wstring labels[] = {tr(L"Completo", L"Full"), tr(L"Solo guardare", L"View only"),
+                                   tr(L"Con controllo", L"With control"), tr(L"Personalizzato", L"Custom")};
+    // each tab as wide as its words, the room left shared equally
+    Rect row = tabs.inset(3);
+    float natural[4], sum = 0;
+    for (int i = 0; i < 4; ++i)
+        sum += natural[i] = c.textWidth(labels[i], 12.5f, Weight::Medium) + (i == 0 ? 20.0f : 0.0f);
+    const float extra = (row.w - sum) / 4;
+    for (int i = 0; i < 4; ++i) {
+        const Rect r = row.takeLeft(natural[i] + extra);
+        const std::string id = "ind.preset#" + std::to_string(i);
+        if (ui.clicked(id, r)) {
+            const auto preset = static_cast<PermissionPreset>(i);
+            onCustom_ = preset == PermissionPreset::Custom;
+            if (!onCustom_)
+                p = presetPermissions(preset);
+            else if (custom_)
+                p = *custom_;
+            else
+                custom_ = p;
+        }
+        const bool on = i == selected;
+        if (on)
+            c.fill(r, Color(0xF2F1F4), 15);
+        else if (ui.hovered(r))
+            c.fill(r, Color(kWhite, 0.06f), 15);
+        const Color colour(on ? 0x1B1A1E : 0xBCB9C4);
+        const Weight weight = on ? Weight::Medium : Weight::Regular;
+        if (i == 0) {
+            const float tw = c.textWidth(labels[i], 12.5f, weight);
+            const float x = r.cx() - (tw + 20) / 2;
+            c.path(icon::kShield, {x, r.cy() - 7.5f, 15, 15}, colour, 1.5f);
+            c.text(labels[i], {x + 20, r.y, tw + 2, r.h}, {12.5f, weight, colour});
+        } else {
+            c.text(labels[i], r, {12.5f, weight, colour, Align::Center});
+        }
+        ui.focusMark(id, r, 15);
+    }
+
+    const Rect grid = body.takeTop(136, 10);
+    const float width = (grid.w - 16) / 3;
+    int index = 0;
+    auto tile = [&](const char* id, const char* iconPath, const wchar_t* text, bool& value) {
+        const Rect r{grid.x + (index % 3) * (width + 8), grid.y + (index / 3) * 72.0f, width, 64};
+        ++index;
+        const bool flipped = ui.clicked(id, r);
+        if (flipped) {
+            value = !value;
+            onCustom_ = false;
+            if (presetOf(p) == PermissionPreset::Custom) custom_ = p;
+        }
+        c.fill(r, Color(value ? 0x172A4D : 0x242228), 14);
+        c.stroke(r, Color(value ? 0x3D94FF : ui.hovered(r) ? 0x6A6772 : 0x302E35), 14, 1.5f);
+        const Color words(value ? 0xFFFFFF : 0x77747E);
+        c.path(iconPath, {r.x + 12, r.y + 11, 19, 19}, Color(value ? 0x7AB8FF : 0x77747E), 1.5f);
+        c.text(text, {r.x + 12, r.y + 36, r.w - 20, 18}, {13, Weight::Regular, words});
+        ui.focusMark(id, r, 14);
+    };
+    tile("ind.p.view", icon::kMonitor, tr(L"Schermo", L"Screen"), p.view);
+    tile("ind.p.control", icon::kCursor, tr(L"Mouse e tastiera", L"Mouse and keyboard"), p.control);
+    tile("ind.p.audio", icon::kVolume, tr(L"Audio", L"Audio"), p.audio);
+    tile("ind.p.clip", icon::kClipboard, tr(L"Appunti", L"Clipboard"), p.clipboard);
+    tile("ind.p.shared", icon::kFolder, tr(L"Cartella condivisa", L"Shared folder"), p.shared);
+    tile("ind.p.files", icon::kFile, tr(L"Tutti i file", L"All files"), p.files);
+
+    const Rect foot = body.takeTop(18).inset(3, 0);
+    c.text(p.files ? tr(L"Attenzione: può leggere e modificare i tuoi file",
+                        L"Warning: your files can be read and changed")
+                   : tr(L"Le modifiche valgono subito", L"Changes apply immediately"),
+           foot, {11.5f, Weight::Regular, Color(p.files ? 0xF2B84B : 0xA5A2AD)});
+    c.text(stopHint, foot, {11.5f, Weight::Regular, Color(0xA5A2AD), Align::End});
+}
+
 void ChatPanel::attach(const std::shared_ptr<SessionBase>& session, const std::vector<std::wstring>& paths) {
     if (!session) return;
     size_t refused = 0;

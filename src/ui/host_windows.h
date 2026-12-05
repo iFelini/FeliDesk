@@ -92,6 +92,7 @@ private:
     std::shared_ptr<HostSession> session_;
     ChatPanel chat_;
     FilesPanel files_{false};
+    PermissionsPanel permissionsPanel_;
     Panel panel_ = Panel::None;
     int seenUnread_ = 0;
     std::string shown_;

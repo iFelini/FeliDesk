@@ -320,6 +320,9 @@ void testConfig() {
         Config n(fresh);
         CHECK(!n.settings().defaultPermissions.files && !n.settings().unattendedPermissions.files);
         CHECK(n.settings().defaultPermissions.view && n.settings().defaultPermissions.control);
+        // a new request is "with control": no audio until the owner says so
+        CHECK(ui::presetOf(n.settings().defaultPermissions) == ui::PermissionPreset::Control);
+        CHECK(!n.settings().defaultPermissions.audio);
         n.update([](Settings& s) { s.defaultPermissions.files = true; });
     }
     CHECK(Config(fresh).settings().defaultPermissions.files);  // what the owner chose stays
@@ -1791,8 +1794,21 @@ void testRemotePolicy() {
           "update.signin", "update.install", "update.banner", "update.signout", "update.popup", "offer.update",
           "offer.never", "popup.keyboard",
           "browse.download", "browse.upload", "attach.pick", "attach.3.accept",
-          "attach.3.open", "sec.share.choose", "sec.default.shared", "req.shared", "ind.p.shared", "something.new"})
+          "attach.3.open", "sec.share.choose", "sec.default.shared", "req.shared", "ind.p.shared", "ind.p.view",
+          "ind.preset#0", "ind.preset#3", "something.new"})
         CHECK(!ui::remoteMayUse(id));
+
+    // the island's ready-made permissions: none of them opens the whole file system
+    using ui::PermissionPreset;
+    for (auto preset : {PermissionPreset::Full, PermissionPreset::View, PermissionPreset::Control}) {
+        const Permissions p = ui::presetPermissions(preset);
+        CHECK(!p.files && p.view && ui::presetOf(p) == preset);
+    }
+    const Permissions full = ui::presetPermissions(PermissionPreset::Full);
+    CHECK(full.control && full.audio && full.clipboard && full.shared);
+    Permissions own = full;
+    own.files = true;
+    CHECK(ui::presetOf(own) == PermissionPreset::Custom);
 }
 
 // A window with one control the remote operator may use and one reserved to the owner.
@@ -4086,9 +4102,46 @@ void testOwnerViews() {
             shot(island.hwnd(), name);
             pump(100);
         };
+        // the permissions: the shield, then the tabs and the grid below the bar
+        {
+            auto granted = [&] { return host->snapshot().permissions; };
+            auto settle = [&](const Permissions& wanted) {
+                for (int i = 0; i < 30 && !(granted() == wanted); ++i) pump(100);
+                island.refresh();
+                pump(300);
+                return granted() == wanted;
+            };
+            const Permissions before = granted();
+            click(324, 30);  // the shield
+            CHECK(size().bottom - size().top > 280 * scale);
+            shot(island.hwnd(), L"island-perms.png");
+            // while the other side only watches, what is clicked here is the owner's
+            REQUIRE(!granted().control);
+            click(480, 222);  // "Tutti i file", the last tile
+            Permissions own = before;
+            own.files = true;
+            CHECK(settle(own));
+            shot(island.hwnd(), L"island-perms-custom.png");
+            click(210, 90);  // "Solo guardare", then back to the owner's own
+            CHECK(settle(ui::presetPermissions(ui::PermissionPreset::View)));
+            click(500, 90);  // "Personalizzato"
+            CHECK(settle(own));
+            click(50, 90);  // "Completo", the first tab
+            const Permissions full = ui::presetPermissions(ui::PermissionPreset::Full);
+            CHECK(settle(full));
+            shot(island.hwnd(), L"island-perms-full.png");
+            // with the control granted, a simulated click counts as the other side's: refused
+            click(480, 222);
+            pump(500);
+            CHECK(granted() == full);
+            host->setPermissions(before);
+            CHECK(settle(before));
+            click(324, 30);  // closed again
+            CHECK(size().bottom - size().top < 80 * scale);
+        }
         hovered(200, 32, L"island-hover.png");
         // "collapse": left of the Disconnect button
-        for (float x = 528; x > 480 && size().right - size().left > 300 * scale; x -= 12) click(x, 32);
+        for (float x = 438; x > 398 && size().right - size().left > 300 * scale; x -= 12) click(x, 30);
         CHECK(host->snapshot().state == HostState::Active);  // it was not the Disconnect button
         CHECK(size().right - size().left < 200 * scale);
         pump(200);

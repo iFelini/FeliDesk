@@ -277,7 +277,7 @@ void testCodeAndVideo() {
     CHECK(!peer.relayed);
     CHECK(!v->snapshot().monitors.empty());
     CHECK(waitFor([&] { return v->cursor().shapeSerial > 0; }, 3000));
-    CHECK(host.encoder == "OpenH264");
+    CHECK(host.encoder == "OpenH264" || host.encoder == "NVENC (NVIDIA)");  // the card's, where there is one
 
     // the picture is the screen: not blank, and the background colour is there
     bool varied = false, background = false;

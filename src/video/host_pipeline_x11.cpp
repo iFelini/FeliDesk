@@ -11,6 +11,9 @@
 #include "core/log.h"
 #include "video/cpu_image.h"
 #include "video/host_pipeline.h"
+#ifdef FD_HAVE_NVENC
+#include "video/nvenc_codec.h"
+#endif
 #include "video/openh264_codec.h"
 #include "x11/x11_display.h"
 
@@ -87,7 +90,8 @@ PipelineStats HostPipeline::stats() const {
 
 void HostPipeline::run() {
     std::unique_ptr<x11::Display> display;
-    std::unique_ptr<CpuH264Encoder> encoder;
+    std::unique_ptr<H264Encoder> encoder;
+    bool cardFailed = false;  // the graphics card gave up: the processor from here on
     std::vector<x11::Monitor> monitors;
     x11::Monitor monitor;
     Image frame, probe, scaled, yuv;  // the newest picture, the one just taken, and the working copies
@@ -133,7 +137,11 @@ void HostPipeline::run() {
         config.height = h;
         config.fps = fps;
         config.bitrate = bitrate;
-        encoder = CpuH264Encoder::create(config);
+        encoder.reset();
+#ifdef FD_HAVE_NVENC
+        if (!cardFailed) encoder = createNvencEncoder(config);
+#endif
+        if (!encoder) encoder = CpuH264Encoder::create(config);
         if (!encoder) throw std::runtime_error("the H.264 encoder cannot be started");
         slowSeconds = 0;
         width = w;
@@ -286,6 +294,7 @@ void HostPipeline::run() {
                     const bool ok = encoder->encode(yuv, stamp, keyDue, out);
                     average(encodeMs, (steadyUs() - converted) / 1000.0);
                     if (!ok) {
+                        if (encoder->hardware()) cardFailed = true;
                         encoder.reset();
                         if (++failures >= 3) throw std::runtime_error("the H.264 encoder fails repeatedly");
                         continue;
@@ -339,7 +348,7 @@ void HostPipeline::run() {
             }
             if (ms - statStart >= 1000 && encoder) {
                 std::lock_guard lock(mutex_);
-                stats_ = {encoder->name(), display ? display->captureName() : "?", false, width, height, fps, bitrate / 1000,
+                stats_ = {encoder->name(), display ? display->captureName() : "?", encoder->hardware(), width, height, fps, bitrate / 1000,
                           std::max(encodeMs, 0.0), statFrames * 1000.0 / (ms - statStart), captureMs, colourMs};
                 statStart = ms;
                 statFrames = 0;

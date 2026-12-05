@@ -52,9 +52,10 @@ struct Settings {
     bool codeSkipsApproval = false;
     bool renewCodeAfterSession = true;
     bool lockAfterSession = false;
-    // What is proposed to whoever asks to connect, and what an unattended access gets: everything but the
-    // access to the whole file system, which the owner turns on if they want it (and the shared folder).
-    Permissions defaultPermissions{true, true, true, false, true, false};
+    // What is proposed to whoever asks to connect (screen, input and clipboard) and what an unattended
+    // access gets (those and the audio). The access to the whole file system and the shared folder are
+    // for the owner to turn on.
+    Permissions defaultPermissions{true, true, false, false, true, false};
     bool unattendedEnabled = false;
     std::string unattendedSecret;  // base64(DPAPI(derived password))
     Permissions unattendedPermissions{true, true, true, false, true, false};

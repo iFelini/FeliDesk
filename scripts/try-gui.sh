@@ -122,6 +122,13 @@ sleep 1
 AFTER=$(DISPLAY=:77 "$G" count "Connection request — FeliDesk" $ON)
 echo "    blue of the switches before and after turning on the file access: $BEFORE $AFTER"
 [ "${AFTER:-0}" -gt $((${BEFORE:-0} + 300)) ] && ok "the access to the files starts off and can be turned on" || bad "the access to the files starts off and can be turned on"
+# so does the audio: turned on here for the checks of the sound further down
+BEFORE=$(DISPLAY=:77 "$G" count "Connection request — FeliDesk" $ON)
+DISPLAY=:77 "$G" click 835 433   # Hear audio
+sleep 1
+AFTER=$(DISPLAY=:77 "$G" count "Connection request — FeliDesk" $ON)
+echo "    blue of the switches before and after turning on the audio: $BEFORE $AFTER"
+[ "${AFTER:-0}" -gt $((${BEFORE:-0} + 300)) ] && ok "the audio starts off and can be turned on" || bad "the audio starts off and can be turned on"
 DISPLAY=:77 "$G" click 756 666   # Accept
 
 # --- the session
@@ -186,7 +193,7 @@ if [ -n "$SINK_A" ]; then
 fi
 
 # --- the chat: opened on the indicator of the controlled computer, then a line written in the viewer
-DISPLAY=:77 "$G" click 737 40
+DISPLAY=:77 "$G" click 713 40
 sleep 1
 HEIGHT=$(DISPLAY=:77 "$G" windows | awk '/Remote session active/ { split($2, a, /[x+]/); print a[2] }')
 [ "${HEIGHT:-0}" -gt 100 ] && ok "the chat panel opens on the indicator" || bad "the chat panel opens on the indicator (height ${HEIGHT:-?})"
@@ -194,7 +201,7 @@ floats "Remote session active — FeliDesk" "the island with the chat open"
 corners "Remote session active — FeliDesk" "the island with the chat open" corners-chat
 BLUE="46 123 255 14"   # the colour of the bubble of a line of one's own
 HOSTBLUE=$(DISPLAY=:77 "$G" count "Remote session active — FeliDesk" $BLUE)
-SPOT=$(DISPLAY=:77 "$G" pixel 328 100)   # where a line of the other side appears, on the left
+SPOT=$(DISPLAY=:77 "$G" pixel 378 96)   # where a line of the other side appears, on the left
 MINE=$(DISPLAY=:78 "$G" count "FeliDesk — Host GUI" $BLUE)
 DISPLAY=:78 "$G" click 576 76     # the Chat button of the toolbar
 sleep 1
@@ -205,7 +212,7 @@ shot :78 gui-5-chat
 shot :77 gui-6-host-chat
 MINE2=$(DISPLAY=:78 "$G" count "FeliDesk — Host GUI" $BLUE)
 HOSTBLUE2=$(DISPLAY=:77 "$G" count "Remote session active — FeliDesk" $BLUE)
-SPOT2=$(DISPLAY=:77 "$G" pixel 328 100)
+SPOT2=$(DISPLAY=:77 "$G" pixel 378 96)
 differ() { set -- $1 $2; d=0; for p in "$(($1 - $4))" "$(($2 - $5))" "$(($3 - $6))"; do d=$((d + ${p#-})); done; [ $d -gt 25 ]; }
 echo "    viewer's own blue pixels: $MINE -> $MINE2; controlled computer's: $HOSTBLUE -> $HOSTBLUE2; spot: $SPOT -> $SPOT2"
 [ "${MINE2:-0}" -gt $((${MINE:-0} + 300)) ] && ok "a line written in the viewer's chat is written there" || bad "a line written in the viewer's chat is written there"
@@ -230,12 +237,12 @@ arrived "$WORK/home-host" "prova perche' si' 100% à.txt" 15 && arrived "$WORK/h
 shot :78 gui-6b-dropped
 
 # --- the person at the controlled computer ends the session with the button of the indicator
-DISPLAY=:77 "$G" click 737 40   # chat closed again
+DISPLAY=:77 "$G" click 713 40   # chat closed again
 sleep 1
 # the island reduced, and opened again: floating, and round, in both sizes
 island() { DISPLAY=:77 "$G" windows | awk '/Remote session active/ { split($2, a, /[x+]/); print a[1], a[2], a[3], a[4] }'; }
 set -- $(island)
-DISPLAY=:77 "$G" own-click $(($3 + 528)) $(($4 + 32))   # Collapse: for the person here only
+DISPLAY=:77 "$G" own-click $(($3 + 439)) $(($4 + 30))   # Collapse: for the person here only
 sleep 1
 set -- $(island)
 shot :77 gui-6c-reduced
@@ -245,11 +252,11 @@ corners "Remote session active — FeliDesk" "the island reduced" corners-pill
 DISPLAY=:77 "$G" own-click $(($3 + 144)) $(($4 + 20))   # opened again
 sleep 1
 set -- $(island)
-[ "${1:-0}x${2:-0}" = 680x64 ] && ok "and opened again" || bad "and opened again (${1:-?}x${2:-?})"
+[ "${1:-0}x${2:-0}" = 580x60 ] && ok "and opened again" || bad "and opened again (${1:-?}x${2:-?})"
 if [ -n "${FD_WM:-}" ]; then
   DISPLAY=:77 "$G" key ctrl+alt+End   # the keys that end a session from anywhere
 else
-  DISPLAY=:77 "$G" click 913 40       # Disconnect
+  DISPLAY=:77 "$G" click 866 38       # Disconnect
 fi
 GONE=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do

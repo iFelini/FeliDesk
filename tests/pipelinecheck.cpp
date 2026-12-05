@@ -193,7 +193,7 @@ int main() {
                 st.encoder.c_str(), st.capture.c_str(), st.width, st.height, st.fps, st.targetKbps, st.encodeMs, st.sentFps);
     std::printf("viewer: %dx%d, %.1f frames/s, %.0f kbit/s, decoding %.1f ms, delay from capture %.1f ms, %llu frames\n",
                 rs.width, rs.height, rs.fps, rs.kbps, rs.decodeMs, rs.latencyMs, static_cast<unsigned long long>(rs.framesDecoded));
-    CHECK(st.encoder == "OpenH264" && st.width == (screenW & ~1) && st.height == (screenH & ~1));
+    CHECK((st.encoder == "OpenH264" || st.hardware) && st.width == (screenW & ~1) && st.height == (screenH & ~1));
     CHECK(rs.framesDecoded > 20 && rs.fps > 10);
     CHECK(rs.latencyMs >= 0 && rs.latencyMs < 500);  // from capture to picture, in one process
     CHECK(rs.decodeMs < 30);
