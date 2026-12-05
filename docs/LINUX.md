@@ -275,6 +275,14 @@ OpenH264; con immagini difficili la scheda resta sui 2-4 ms a 1080p mentre OpenH
 e salta fotogrammi (la scheda li manda tutti, con meno qualita'). A 2560x1440 in WSL i tempi oscillano (7-11 ms,
 OpenH264 8-10 ms). AMD e Intel (VA-API) non sono fatti: in WSL il driver VA-API non si avvia.
 
+### AppImage e aggiornamenti
+`scripts/package-appimage.sh` mette il programma in un AppImage (runtime `type2-runtime` 20251108, controllato
+con la sua impronta; le librerie restano quelle del sistema). `scripts/appimage/AppRun` al primo avvio lo
+installa per l'utente. `update/updater_linux.cpp` legge le release `linux-X.Y.Z` e scarica con `curl`; il file
+prende il posto di quello in uso solo con la firma giusta, creata con `felidesk_sign sign-appimage CHIAVE FILE
+VERSIONE` (il messaggio firmato e' diverso da quello di Windows). Provati con una chiave di prova e un `curl`
+finto: installazione al primo avvio, ricerca, "Aggiorna", sostituzione e riavvio (Xvfb).
+
 ## Non provato
 - Il relè (STUN/TURN) su Linux e il collegamento tra due PC attraverso il server da Internet.
 - Le prove complete di Windows (`felidesk_tests`) non sono portate: su Linux girano le prove di
@@ -292,7 +300,7 @@ OpenH264 8-10 ms). AMD e Intel (VA-API) non sono fatti: in WSL il driver VA-API 
 - Farsi controllare su GNOME e KDE in Wayland: portale ScreenCast + PipeWire per la cattura, portale
   RemoteDesktop (con libei) per i comandi; il desktop chiede il consenso all'utente.
 - Codifica H.264 con le schede AMD e Intel (VA-API); con NVIDIA si usa gia' la scheda (NVENC).
-- Pacchetti (.deb, AppImage) e aggiornamento automatico; il binario attuale richiede glibc 2.43.
+- Pacchetti .deb e di altre distribuzioni; il binario attuale richiede glibc 2.43.
 - Segreti nel portachiavi (libsecret) al posto del file `seal.key`.
 - Vassoio XEmbed per i desktop senza StatusNotifierItem.
 - Provare su GNOME, KDE e con più monitor veri.

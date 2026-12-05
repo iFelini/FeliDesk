@@ -24,7 +24,11 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("%s\n", base64Encode(key->publicKey()).c_str());
             return 0;
         }
-        if (command == L"sign" && argc == 5) {
+        if ((command == L"sign" || command == L"sign-appimage") && argc == 5) {
+            const bool appImage = command == L"sign-appimage";
+            auto message = [appImage](const std::string& v, const std::string& h) {
+                return appImage ? update::signedAppImageMessage(v, h) : update::signedMessage(v, h);
+            };
             std::error_code ec;
             // never create a key here: a release signed with a new one would be refused
             if (!fs::exists(argv[2], ec)) {
@@ -46,8 +50,8 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "invalid setup or version\n");
                 return 1;
             }
-            const Bytes signature = key->sign(update::signedMessage(version, hash));
-            if (!crypto::verifySignature(key->publicKey(), update::signedMessage(version, hash), signature)) {
+            const Bytes signature = key->sign(message(version, hash));
+            if (!crypto::verifySignature(key->publicKey(), message(version, hash), signature)) {
                 std::fprintf(stderr, "signature check failed\n");
                 return 1;
             }

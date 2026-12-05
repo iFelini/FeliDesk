@@ -21,6 +21,9 @@
 #include "crypto/crypto.h"
 #include "files/share.h"
 #include "input/keymap.h"
+#ifndef _WIN32
+#include "update/updater.h"
+#endif
 
 using namespace fd;
 
@@ -386,6 +389,79 @@ fs::path makeTempRoot() {
     fs::create_directories(root);
     return root;
 }
+#ifndef _WIN32
+// The updater of the AppImage, with the network replaced: only a signed, newer file takes the place.
+void testUpdate(const fs::path& root) {
+    const fs::path dir = root / "update";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const auto key = crypto::Identity::generate();
+    const std::string image = "the new program";
+    crypto::Sha256 hasher;
+    hasher.update(image.data(), image.size());
+    const auto digest = hasher.finish();
+    const std::string hash = hexEncode(digest.data(), digest.size());
+    const std::string good = base64Encode(key->sign(update::signedAppImageMessage("1.20.0", hash)));
+    // signed for Windows: not accepted here
+    const std::string windows = base64Encode(key->sign(update::signedMessage("1.20.0", hash)));
+    const std::string base = "https://api.github.com/repos/a/b/releases/assets/";
+    auto entry = [&](const std::string& tag, const std::string& version, bool draft) {
+        const std::string name = "FeliDesk-" + version + "-x86_64.AppImage";
+        return R"({"tag_name":")" + tag + R"(","draft":)" + (draft ? "true" : "false") + R"(,"assets":[{"name":")" +
+               name + R"(","url":")" + base + R"(1","size":15},{"name":")" + name + R"(.sig","url":")" + base +
+               R"(2"}]})";
+    };
+    const std::string list = "[" + entry("v1.30.0", "1.30.0", false) + "," + entry("linux-1.25.0", "1.25.0", true) +
+                             "," + entry("linux-1.20.0", "1.20.0", false) + "," + entry("linux-1.9.0", "1.9.0", false) +
+                             "]";
+    for (const bool accepted : {false, true}) {
+        const fs::path running = dir / "FeliDesk.AppImage";
+        CHECK(writeFileAtomic(running, "old", 3));
+        std::atomic<bool> launched{false};
+        update::Options o;
+        o.dataDirectory = dir;
+        o.currentVersion = "1.14.1";
+        o.repository = "a/b";
+        o.publicKey = key->publicKey();
+        o.appImage = running;
+        o.pollUnitMs = 1;
+        o.launch = [&](const fs::path&) {
+            launched = true;
+            return true;
+        };
+        o.transport = [&](const update::Request& r, const std::function<void(uint64_t)>&, const std::atomic<bool>&) {
+            const std::string& body = !r.asset ? list : r.url == base + "1" ? image : accepted ? good : windows;
+            return writeFileAtomic(r.file, body.data(), body.size()) ? 200 : 0;
+        };
+        update::Updater updater(std::move(o), [] {});
+        auto reaches = [&](auto&& what) {
+            for (int i = 0; i < 500 && !what(updater.snapshot()); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            return what(updater.snapshot());
+        };
+        // the newest published release of Linux: not Windows', not a draft
+        CHECK(reaches([](const update::Snapshot& s) { return s.state == update::State::Available; }));
+        CHECK(updater.snapshot().latest == "1.20.0");
+        updater.install();
+        if (accepted) {
+            CHECK(reaches([](const update::Snapshot& s) { return s.state == update::State::Installing; }));
+            for (int i = 0; i < 300 && !launched; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        } else {
+            CHECK(reaches([](const update::Snapshot& s) { return s.error == "signature"; }));
+        }
+        const auto now = readFile(running);
+        CHECK(now && std::string(now->begin(), now->end()) == (accepted ? image : "old"));
+        CHECK(launched == accepted);
+        CHECK(!fs::exists(dir / ".FeliDesk-update.AppImage", ec));
+    }
+    // not running from an AppImage: nothing is looked for
+    update::Options o;
+    o.repository = "a/b";
+    o.publicKey = key->publicKey();
+    update::Updater off(std::move(o), [] {});
+    CHECK(off.snapshot().state == update::State::Unavailable);
+}
+#endif
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -421,6 +497,9 @@ int main(int argc, char** argv) {
     testShare(root);
     testCrypto(root);
     testConfig(root);
+#ifndef _WIN32
+    testUpdate(root);
+#endif
 #ifndef _WIN32
     {
         const fs::path keyFile = root / "data" / "FeliDesk" / "seal.key";

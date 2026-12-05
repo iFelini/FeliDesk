@@ -530,10 +530,15 @@ void MainWindow::updates(Ui& ui, Rect& area) {
     std::wstring status;
     switch (s.state) {
         case State::Unavailable:
+#ifndef _WIN32
+            status = tr(L"Gli aggiornamenti automatici sono nell'AppImage.",
+                        L"Automatic updates are part of the AppImage.");
+#else
             status = App::get().options().portable
                          ? tr(L"Gli aggiornamenti automatici sono nella versione installata.",
                               L"Automatic updates are part of the installed edition.")
                          : tr(L"Aggiornamenti non disponibili in questa copia.", L"Updates are off in this copy.");
+#endif
             break;
         case State::Checking: status = tr(L"Controllo in corso…", L"Checking…"); break;
         case State::UpToDate: status = tr(L"Nessuna versione più nuova.", L"No newer version."); break;

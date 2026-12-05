@@ -1,0 +1,81 @@
+#!/bin/sh
+# Start of the AppImage of FeliDesk. At its first start it installs itself for the person who runs it
+# (~/Applications/FeliDesk.AppImage and the menu of applications); that copy then updates itself.
+#   --install      install without starting          --remove       take the installation away
+#   --no-install   run from where the file is now     --felidesk-version
+# Everything else goes to the program ("stop", "view ID", "--minimized"...).
+set -eu
+HERE=$(dirname "$(readlink -f "$0")")
+BIN=$HERE/usr/bin/felidesk
+VERSION=@VERSION@
+DEST=$HOME/Applications/FeliDesk.AppImage
+SHARE=${XDG_DATA_HOME:-$HOME/.local/share}
+ENTRY=$SHARE/applications/felidesk.desktop
+ICON=$SHARE/icons/hicolor/256x256/apps/felidesk.png
+BINLINK=$HOME/.local/bin/felidesk
+AUTOSTART=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/felidesk.desktop
+
+say() {
+  echo "FeliDesk: $1" >&2
+  if command -v notify-send >/dev/null 2>&1; then notify-send --app-name=FeliDesk FeliDesk "$1" || true; fi
+}
+
+need_libraries() {
+  missing=$(ldd "$BIN" 2>/dev/null | awk '/not found/ { printf "%s ", $1 }')
+  [ -z "$missing" ] && return 0
+  say "mancano delle librerie: $missing. Su CachyOS e Arch: sudo pacman -S --needed openh264 libxtst libxrandr libxi libpulse cairo wayland libxkbcommon curl"
+  exit 1
+}
+
+elsewhere() { # the file that was opened is not the installed one
+  [ -n "${APPIMAGE:-}" ] && [ "$(readlink -f "$APPIMAGE")" != "$(readlink -f "$DEST" 2>/dev/null || echo "$DEST")" ]
+}
+
+install_copy() {
+  [ -n "${APPIMAGE:-}" ] || { say "l'installazione parte dal file AppImage"; exit 1; }
+  mkdir -p "$HOME/Applications" "$(dirname "$ENTRY")" "$(dirname "$ICON")" "$(dirname "$BINLINK")"
+  if elsewhere; then
+    cp "$APPIMAGE" "$DEST.nuovo"
+    chmod 755 "$DEST.nuovo"
+    mv -f "$DEST.nuovo" "$DEST"
+  fi
+  cp "$HERE/felidesk.png" "$ICON"
+  cat > "$ENTRY" <<EOF
+[Desktop Entry]
+Type=Application
+Name=FeliDesk
+Comment=Remote desktop
+Exec="$DEST"
+Icon=felidesk
+Terminal=false
+Categories=Network;RemoteAccess;
+EOF
+  # the name in a terminal, unless a file of someone else already has it
+  if [ ! -e "$BINLINK" ] || [ -L "$BINLINK" ]; then ln -sfn "$DEST" "$BINLINK"; fi
+}
+
+case "${1:-}" in
+  --felidesk-version) echo "$VERSION"; exit 0 ;;
+  --install) need_libraries; install_copy; echo "FeliDesk $VERSION installed: $DEST"; exit 0 ;;
+  --remove)
+    rm -f "$DEST" "$ENTRY" "$ICON" "$AUTOSTART"
+    if [ -L "$BINLINK" ] && [ "$(readlink "$BINLINK")" = "$DEST" ]; then rm -f "$BINLINK"; fi
+    echo "FeliDesk removed. The settings are still in ~/.config/FeliDesk."
+    exit 0 ;;
+  --no-install) shift; need_libraries; exec "$BIN" "$@" ;;
+esac
+need_libraries
+
+# opened by hand, from somewhere else than where it is installed
+if [ $# -eq 0 ] && elsewhere; then
+  installed=""
+  [ -x "$DEST" ] && installed=$("$DEST" --felidesk-version 2>/dev/null || true)
+  # never an older version over a newer one
+  if [ -z "$installed" ] || [ "$(printf '%s\n%s\n' "$installed" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+    install_copy
+    say "installato nel menu delle applicazioni (FeliDesk $VERSION)"
+  fi
+  unset APPIMAGE APPDIR ARGV0 OWD
+  exec "$DEST"
+fi
+exec "$BIN" "$@"

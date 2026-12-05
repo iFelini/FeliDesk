@@ -6,6 +6,13 @@ namespace fd::ui {
 
 const std::vector<ReleaseNotes>& changelog() {
     static const std::vector<ReleaseNotes> notes = {
+        {"1.14.1",
+         {{L"Linux: FeliDesk è anche un unico file AppImage che al primo avvio si installa nel menu e poi si "
+           L"aggiorna da GitHub, con file firmati.",
+           L"Linux: FeliDesk also comes as a single AppImage file that installs itself into the menu at its first "
+           L"start and then updates from GitHub, with signed files."}},
+         {},
+         {}},
         {"1.14.0",
          {{L"Pannello dei permessi nuovo, più compatto: schede pronte (Completo, Solo guardare, Con controllo, "
            L"Personalizzato) e riquadri che si accendono e spengono con un clic.",

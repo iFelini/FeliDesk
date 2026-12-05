@@ -13,6 +13,8 @@
 #ifdef _WIN32
 #include "update/http.h"
 #else
+#include <vector>
+
 #include "core/util.h"
 #endif
 
@@ -24,7 +26,7 @@ enum class State {
     UpToDate,
     Available,
     Downloading,
-    Installing,  // the setup is running and will restart the program
+    Installing,  // the new version is being started in place of this one
 };
 
 struct Snapshot {
@@ -36,21 +38,40 @@ struct Snapshot {
     std::string error;
 };
 
+#ifndef _WIN32
+// One download over HTTPS, written to a file. On Linux `curl` does it unless a test replaces it.
+struct Request {
+    std::string url;
+    bool asset = false;  // the bytes of a release file, not the description of the releases
+    fs::path file;       // where the answer is written
+    size_t limit = 0;    // largest answer accepted
+};
+// Returns the status of the answer (0: no answer). `progress` is told the bytes received so far.
+using Transport = std::function<int(const Request&, const std::function<void(uint64_t)>& progress,
+                                    const std::atomic<bool>& stop)>;
+int curlExchange(const Request& request, const std::function<void(uint64_t)>& progress, const std::atomic<bool>& stop);
+#endif
+
 struct Options {
     fs::path dataDirectory;
     std::string currentVersion;
     std::string repository;  // "owner/name"
     Bytes publicKey;         // of the publisher
     bool enabled = true;
-#ifdef _WIN32
-    Transport transport;                                 // HTTPS unless a test replaces it
+    Transport transport;                                // HTTPS unless a test replaces it
+#ifndef _WIN32
+    fs::path appImage;  // the AppImage this program runs from; empty: it is not updated by itself
 #endif
-    std::function<bool(const fs::path& setup)> launch;  // runs the setup
+    std::function<bool(const fs::path& setup)> launch;  // runs the setup (Linux: starts the new AppImage)
     unsigned pollUnitMs = 1000;                          // tests shorten the waits
 };
 
 // What a release signature covers.
 std::string signedMessage(const std::string& version, const std::string& sha256Hex);
+// The same for the AppImage of Linux: one cannot be taken for the other.
+inline std::string signedAppImageMessage(const std::string& version, const std::string& sha256Hex) {
+    return "FeliDesk-update-linux-v1\n" + version + "\n" + sha256Hex;
+}
 // Negative, zero or positive as `a` is older, equal or newer than `b`; versions are "x.y.z".
 std::optional<int> compareVersions(const std::string& a, const std::string& b);
 #ifdef _WIN32
@@ -58,16 +79,6 @@ std::optional<int> compareVersions(const std::string& a, const std::string& b);
 std::string hashFile(HANDLE file);
 #endif
 
-#ifndef _WIN32
-// On Linux the program is not updated by itself: the package manager or a new download does it.
-class Updater {
-public:
-    Updater(Options, std::function<void()>) {}
-    Snapshot snapshot() const { return {}; }  // Unavailable
-    void check() {}
-    void install() {}
-};
-#else
 class Updater {
 public:
     Updater(Options options, std::function<void()> changed);
@@ -81,6 +92,7 @@ private:
     enum class Command { None, Check, Install };
     struct Release {
         std::string version, setupUrl, signatureUrl;
+        uint64_t size = 0;
     };
 
     void run();
@@ -88,7 +100,9 @@ private:
     void set(const std::function<void(Snapshot&)>& change);
     void doCheck();
     void doInstall();
+#ifdef _WIN32
     HttpResponse send(HttpRequest request) const;
+#endif
 
     Options options_;
     std::function<void()> changed_;
@@ -100,6 +114,5 @@ private:
     std::optional<Release> release_;
     std::thread thread_;
 };
-#endif  // _WIN32
 
 }  // namespace fd::update

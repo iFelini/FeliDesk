@@ -42,6 +42,19 @@ LEGGIMI.txt, LICENSE, felidesk.png
 
 INSTALLARE E AVVIARE
 --------------------
+CON L'APPIMAGE (il modo consigliato su CachyOS e Arch): scarica FeliDesk-VERSIONE-x86_64.AppImage,
+poi rendilo eseguibile e aprilo (anche dal gestore di file):
+    chmod +x FeliDesk-*-x86_64.AppImage
+    ./FeliDesk-*-x86_64.AppImage
+Al primo avvio si copia in ~/Applications/FeliDesk.AppImage, si aggiunge al menu delle applicazioni e
+al comando "felidesk"; il file scaricato poi si puo' cancellare. Se manca una libreria lo dice, con il
+comando per installarla (le librerie sono quelle elencate sopra, piu' curl).
+Si aggiorna da solo: cerca le versioni nuove su GitHub e, quando premi "Aggiorna", scarica il file,
+controlla la firma di chi pubblica, lo mette al posto del vecchio e riparte.
+Per toglierlo:  ~/Applications/FeliDesk.AppImage --remove   (le impostazioni restano)
+Chi aveva installato dall'archivio: prima  sh install.sh --remove .
+
+CON L'ARCHIVIO .tar.gz (non si aggiorna da solo):
     sh install.sh            (niente root: mette tutto in ~/.local/opt/felidesk)
 Poi si apre dal menu delle applicazioni ("FeliDesk") o dal terminale con  felidesk .
 Per toglierlo:  sh install.sh --remove

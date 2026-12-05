@@ -115,9 +115,10 @@ A standalone server is also available:
 The same program, with the same window, runs on Linux x86_64 and connects to and from Windows.
 Being controlled works on X11 and, on Wayland, on compositors with the wlroots protocols (tried on
 Sway and niri, not on Hyprland); GNOME and KDE on Wayland can control others but not be controlled.
-Video is encoded in software and there are no automatic updates. It has been tried in virtual
-machines and on screenless desktops, not yet on a physical Linux PC. Downloads are the Linux
-pre-releases on the **Releases** page; build and test notes (in Italian) are in
+Video is encoded on NVIDIA cards when present, otherwise in software. The AppImage installs itself
+at its first start and updates from the releases (signed files); the archive does not. It has been
+tried in virtual machines and on screenless desktops, not yet on a physical Linux PC. Downloads are
+the Linux pre-releases on the **Releases** page; build and test notes (in Italian) are in
 [docs/LINUX.md](docs/LINUX.md) and [docs/LEGGIMI-LINUX.txt](docs/LEGGIMI-LINUX.txt).
 
 ## Limitations

@@ -1,5 +1,6 @@
 // The application on Linux: owns the engine and the windows and keeps them in step with the engine
 // state, as ui/app.cpp does on Windows. There is no tray icon: the program lives in its windows.
+#include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/socket.h>
@@ -25,6 +26,7 @@
 #include "ui/tray_linux.h"
 #include "ui/uiclipboard.h"
 #include "wayland/wayland_display.h"
+#include "update_config.h"
 #include "version.h"
 
 extern char** environ;
@@ -53,6 +55,18 @@ bool spawn(std::vector<std::string> args) {
 // One program per data folder: a second start only asks the first to show its window. The two talk over a
 // socket in the data folder (a file of the owner only), so nobody else can ask for it.
 std::string socketPath(const fs::path& dataDirectory) { return pathUtf8(dataDirectory / "felidesk.sock"); }
+
+// The AppImage this program really runs from: the variables alone are not enough, they are inherited
+// by whatever another AppImage starts (a terminal, say), and its file must never be written over.
+fs::path ownAppImage() {
+    const char* image = std::getenv("APPIMAGE");
+    const char* mounted = std::getenv("APPDIR");
+    if (!image || !mounted || !*image || !*mounted) return {};
+    std::error_code ec;
+    const std::string inside = pathUtf8(fs::canonical(utf8Path(mounted), ec)) + "/";
+    if (ec || pathUtf8(exePath()).rfind(inside, 0) != 0 || !fs::is_regular_file(utf8Path(image), ec)) return {};
+    return utf8Path(image);
+}
 
 bool fillAddress(const std::string& path, sockaddr_un& address) {
     if (path.size() >= sizeof(address.sun_path)) return false;
@@ -132,8 +146,19 @@ int App::run(const AppOptions& options) {
         update::Options u;
         u.dataDirectory = options_.dataDirectory;
         u.currentVersion = FD_VERSION_STRING;
-        u.enabled = false;
-        updater_ = std::make_unique<update::Updater>(std::move(u), [] {});
+        u.repository = FD_UPDATE_REPOSITORY;
+        u.publicKey = base64Decode(FD_UPDATE_PUBLIC_KEY).value_or(Bytes{});
+        u.appImage = ownAppImage();
+        // the new file is in place: this program ends, and only then the new one starts
+        u.launch = [](const fs::path& image) {
+            get().post([image] {
+                get().relaunch_ = image;
+                get().quit();
+            });
+            return true;
+        };
+        updater_ = std::make_unique<update::Updater>(std::move(u),
+                                                     [] { get().post([] { get().updateChanged(); }); });
     }
     // what is copied elsewhere can be pasted into the fields of this program, and the other way round
     clipboard_ = std::make_unique<input::ClipboardSync>([](const input::ClipboardData& data) {
@@ -145,6 +170,7 @@ int App::run(const AppOptions& options) {
 
     main_ = std::make_unique<MainWindow>();
     main_->open();
+    startedMs_ = steadyMs();
     if (const std::string seen = engine_->config().settings().seenVersion; seen != FD_VERSION_STRING) {
         auto news = engine_->config().firstRun() ? std::vector<const ReleaseNotes*>() : notesSince(seen, FD_VERSION_STRING);
         if (news.empty())
@@ -220,7 +246,29 @@ int App::run(const AppOptions& options) {
     clipboard_.reset();
     engine_->shutdown();
     engine_.reset();
+    if (!relaunch_.empty()) {
+        std::vector<std::string> args{pathUtf8(relaunch_)};
+        if (options_.customData) args.insert(args.end(), {"--data", pathUtf8(options_.dataDirectory)});
+        // nothing is handed down to the new one, or the old AppImage would stay mounted as long as it runs
+        for (int fd = 3; fd < 1024; ++fd) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        if (!spawn(std::move(args))) FD_WARN("the new version cannot be started: start FeliDesk again");
+    }
     return 0;
+}
+
+void App::updateChanged() {
+    if (quitting_ || !updater_) return;
+    const update::Snapshot s = updater_->snapshot();
+    // asked only for what is found right after the start; later ones show in the Home page
+    if (s.state == update::State::Available && !offered_ && main_ && steadyMs() - startedMs_ < 90000) {
+        offered_ = true;
+        if (engine_->config().settings().updatePopup) main_->offerUpdate();
+    }
+    if (s.state == update::State::Available && s.latest != announced_) {
+        announced_ = s.latest;
+        notify(L"FeliDesk", tr(L"È disponibile la versione ", L"Version available: ") + widen(s.latest));
+    }
+    if (main_) main_->invalidate();
 }
 
 void App::post(std::function<void()> action) {
@@ -348,7 +396,8 @@ void App::setAutostart(bool enabled) {
         return;
     }
     fs::create_directories(file.parent_path(), ec);
-    std::string command = "\"" + pathUtf8(exePath()) + "\" --minimized";
+    const fs::path image = ownAppImage();  // the file that stays, not the place it is mounted in
+    std::string command = "\"" + pathUtf8(image.empty() ? exePath() : image) + "\" --minimized";
     if (options_.customData) command += " --data \"" + pathUtf8(options_.dataDirectory) + "\"";
     const std::string text = "[Desktop Entry]\nType=Application\nName=FeliDesk\nExec=" + command +
                              "\nTerminal=false\nX-GNOME-Autostart-enabled=true\n";

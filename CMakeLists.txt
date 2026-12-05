@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-project(FeliDesk VERSION 1.14.0 LANGUAGES C CXX)
+project(FeliDesk VERSION 1.14.1 LANGUAGES C CXX)
 
 if(WIN32)
   if(NOT MSVC)
@@ -183,7 +183,8 @@ set(FD_LINUX_SOURCES
   src/crypto/crypto.cpp src/crypto/crypto_mbed.cpp
   src/net/envelope.cpp src/net/relay_policy.cpp src/net/server.cpp src/net/signaling.cpp
   src/core/fileio_posix.cpp src/core/config.cpp src/net/peer.cpp
-  src/files/share.cpp src/files/share_posix.cpp src/files/transfer.cpp)
+  src/files/share.cpp src/files/share_posix.cpp src/files/transfer.cpp
+  src/update/version.cpp src/update/updater_linux.cpp)
 add_library(fd_core STATIC ${FD_LINUX_SOURCES})
 fd_target(fd_core)
 target_link_libraries(fd_core PUBLIC LibDataChannel::LibDataChannelStatic LibJuice::LibJuiceStatic opus mbedtls
@@ -290,7 +291,7 @@ if(X11LIBS_FOUND)
           src/ui/gfx_cairo.cpp src/ui/window_x11.cpp src/ui/widgets.cpp src/ui/panels.cpp src/ui/main_window.cpp
           src/ui/strings.cpp src/ui/changelog.cpp src/ui/backdrop.cpp src/ui/remote_policy.cpp
           src/ui/session_window_x11.cpp src/ui/session_views.cpp src/ui/pointer_use.cpp src/ui/snap.cpp
-          src/ui/host_windows_x11.cpp src/ui/app_linux.cpp src/ui/tray_linux.cpp src/update/version.cpp)
+          src/ui/host_windows_x11.cpp src/ui/app_linux.cpp src/ui/tray_linux.cpp)
         fd_target(fd_ui)
         target_compile_definitions(fd_ui PRIVATE FD_SOURCE_FONT_DIR="${CMAKE_SOURCE_DIR}/third_party/fonts"
           FD_SOURCE_ICON="${CMAKE_SOURCE_DIR}/resources/felidesk.png")

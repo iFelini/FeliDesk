@@ -122,6 +122,11 @@ public:
 private:
     App() = default;
     void sync();
+    void updateChanged();
+    std::string announced_;  // newer version already notified
+    uint64_t startedMs_ = 0;
+    bool offered_ = false;  // the question asked at start-up
+    fs::path relaunch_;     // the new AppImage, started once this program has ended
     AppOptions options_;
     std::unique_ptr<Engine> engine_;
     std::unique_ptr<update::Updater> updater_;
